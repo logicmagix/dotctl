@@ -186,6 +186,10 @@ pick_temp() {
     # double the wake-up cost on a card we're trying to leave alone.
     read -r t l < <(nvidia-smi --query-gpu=temperature.gpu,utilization.gpu \
       --format=csv,noheader,nounits 2>/dev/null | head -n1 | tr -d ',%')
+    # Driver 620 started printing temperature.gpu with a fraction ("54.97");
+    # earlier releases printed a whole number. Keep the integer part so the
+    # reading survives either format instead of falling through to "--".
+    t=${t%%.*}
     if [[ "$t" =~ ^[0-9]+$ ]]; then
       [[ "$l" =~ ^[0-9]+$ ]] || l="-"
       # Cache write is best-effort and kept off stdout: the reading must be
