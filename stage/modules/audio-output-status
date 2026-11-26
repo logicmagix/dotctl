@@ -130,18 +130,37 @@ emit() {
 # responsive) leaves the module invisible until the first subscribe event.
 placeholder "audio starting"
 
+# Never leave `pactl subscribe` behind. It used to run as the left side of a
+# pipe; when waybar quit at logout this script died but pactl did not —
+# libpulse ignores SIGPIPE, so it lives forever, reparented to init, and keeps
+# the logind session scope stuck in State=closing (2026-07-21 those
+# stragglers wedged the next login on the same VT; again 2026-11-25).
+# So: read pactl through a process substitution whose PID we know, and kill
+# it on every way out. The event loop reads with the `read` builtin in THIS
+# shell, which bash interrupts for traps; a foreground pipeline would defer
+# SIGTERM until pactl exited, i.e. never.
+sub_pid=
+cleanup() { [[ -n "$sub_pid" ]] && kill "$sub_pid" 2>/dev/null; sub_pid=; }
+trap cleanup EXIT
+trap 'exit 0' TERM HUP INT PIPE   # PIPE: waybar gone, our stdout is closed
+
 # Emit current state and re-emit on any pactl event that could change the
 # display. If the audio server isn't up yet (common right after login)
 # pactl subscribe exits immediately — retry so waybar keeps getting updates
 # once the server comes online.
 while :; do
   emit || true
-  pactl subscribe 2>/dev/null | while IFS= read -r line; do
+  exec {ev}< <(exec pactl subscribe 2>/dev/null)
+  sub_pid=$!
+  while IFS= read -r line <&"$ev"; do
     case "$line" in
       *"'change' on sink"*|*"'change' on server"*|*"'new' on sink"*|*"'remove' on sink"*)
         emit || true
         ;;
     esac
-  done || true
+  done
+  exec {ev}<&-
+  wait "$sub_pid" 2>/dev/null || true
+  sub_pid=
   sleep 2
 done
