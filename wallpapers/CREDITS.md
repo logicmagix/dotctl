@@ -1,6 +1,7 @@
 # Wallpaper Credits
 
-All wallpapers bundled with dotctl are sourced from [Unsplash](https://unsplash.com)
+Except for `high_contrast/black.png` (a plain black image made for dotctl), all
+wallpapers bundled with dotctl are sourced from [Unsplash](https://unsplash.com)
 and are provided under the [Unsplash License](https://unsplash.com/license).
 
 The Unsplash License permits free commercial and non-commercial use without

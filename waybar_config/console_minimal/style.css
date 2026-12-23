@@ -9,6 +9,10 @@
   }
 }
 
+/* Text on the olive / plum / ws-visible blocks. Defaults to white; a palette
+   with light blocks can redefine it (the last definition wins). */
+@define-color block_fg @white;
+
 /* PALETTE:BEGIN - replaced at apply time by dotctl */
 /* -- forest palette (canonical default - replaced at apply time) --- */
 @define-color black    #141410;
@@ -187,7 +191,7 @@ tooltip {
 
 /* Visible on unfocused output */
 #workspaces button.visible {
-  color: @white;
+  color: @block_fg;
   background: @ws-visible;
 }
 
@@ -218,7 +222,7 @@ tooltip {
 /* CPU temperature */
 #custom-cputemp {
   background: @olive;
-  color: @white;
+  color: @block_fg;
   padding-left: 13px;
   padding-right: 11px;
 }
@@ -232,7 +236,7 @@ tooltip {
 /* GPU info */
 #custom-gpu {
   background: @olive;
-  color: @white;
+  color: @block_fg;
   padding-left: 13px;
   padding-right: 11px;
 }

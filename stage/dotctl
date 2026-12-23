@@ -1590,17 +1590,25 @@ prompt_select() {
   done
 }
 
+# _ladder_with CURRENT RUNG...
+# Prints the rungs one per line, slotting CURRENT in numerically if it's
+# missing (a custom value, or wofi's default 26) so that [enter] keeps it
+# instead of falling back to the first entry.
+_ladder_with() {
+  local current="$1"; shift
+  if [[ -z "$current" ]] || _in_list "$current" "$@"; then
+    printf '%s\n' "$@"
+  else
+    printf '%s\n' "$@" "$current" | LC_ALL=C sort -g
+  fi
+}
+
 # prompt_font_size LABEL DEFAULT
 # Walks the FONT_SIZE_LADDER plus a "custom..." entry. Custom opens a free-form
 # read loop validated by validate_font_size. Returns the chosen numeric value.
-# A current value missing from the ladder (custom, or wofi's default 26) is
-# slotted in, so [enter] keeps it instead of falling back to the first entry.
 prompt_font_size() {
-  local label="$1" default="$2"
-  local opts=( "${FONT_SIZE_LADDER[@]}" )
-  if [[ -n "$default" ]] && ! _in_list "$default" "${opts[@]}"; then
-    mapfile -t opts < <(printf '%s\n' "${opts[@]}" "$default" | LC_ALL=C sort -g)
-  fi
+  local label="$1" default="$2" opts
+  mapfile -t opts < <(_ladder_with "$default" "${FONT_SIZE_LADDER[@]}")
   opts+=( "custom|enter a different value" )
   local picked
   picked=$(prompt_select "$label" "$default" "${opts[@]}")
@@ -1621,8 +1629,9 @@ prompt_font_size() {
 
 # prompt_opacity LABEL DEFAULT - picker from OPACITY_LADDER plus custom
 prompt_opacity() {
-  local label="$1" default="$2"
-  local opts=( "${OPACITY_LADDER[@]}" "custom|enter a different value" )
+  local label="$1" default="$2" opts
+  mapfile -t opts < <(_ladder_with "$default" "${OPACITY_LADDER[@]}")
+  opts+=( "custom|enter a different value" )
   local picked
   picked=$(prompt_select "$label" "$default" "${opts[@]}")
   if [[ "$picked" == "custom" ]]; then

@@ -131,6 +131,16 @@ resolve_path() {
   REPLY="$p"
 }
 
+# Escape text for Pango markup. Replacements are quoted so bash 5.2+ doesn't
+# expand `&` to the matched text.
+escape_markup() {
+  local s="$1"
+  s=${s//&/'&amp;'}
+  s=${s//</'&lt;'}
+  s=${s//>/'&gt;'}
+  REPLY="$s"
+}
+
 # Strip leading/trailing #, -, space from a comment line so headers like
 # "### MONITORS ###" or "# --- Audio output switching ---" become "MONITORS"
 # and "Audio output switching" respectively. Also handles Lua `--` comments.
@@ -425,7 +435,7 @@ render() {
   # the divider sits flush with the row content and never overflows.
   local target=$(( row_width + 5 ))
 
-  local first=true dashes_l dashes_r pad l r
+  local line first=true dashes_l dashes_r pad l r
   for sect in "${SECTIONS[@]}"; do
     rows="${SECTION_ROWS[$sect]}"
     [[ -z "$rows" ]] && continue
@@ -438,13 +448,15 @@ render() {
     printf -v dashes_r '%*s' "$r" ''
     dashes_l="${dashes_l// /─}"
     dashes_r="${dashes_r// /─}"
-    # Escape & for Pango markup (XML)
-    local sect_escaped="${sect//&/&amp;}"
+    escape_markup "$sect"
     printf '<span foreground="%s"><b>%s %s %s</b></span>\n' \
-      "$HEADER_COLOR" "$dashes_l" "$sect_escaped" "$dashes_r"
+      "$HEADER_COLOR" "$dashes_l" "$REPLY" "$dashes_r"
     while IFS=$'\t' read -r label combo; do
       [[ -z "$label" ]] && continue
-      printf '󰆍 %-*s → %s\n' "$width" "$label" "$combo"
+      # Pad before escaping so entities don't throw off the alignment.
+      printf -v line '󰆍 %-*s → %s' "$width" "$label" "$combo"
+      escape_markup "$line"
+      printf '%s\n' "$REPLY"
     done <<< "$rows"
   done
 }

@@ -1,0 +1,42 @@
+/* -- high_contrast palette -------------------------------------- */
+/* Neutral greys for ordinary modules, so color only ever means
+   something: blue = focused, green = on, orange = warning, red = critical. */
+@define-color black    #000000;
+@define-color red      #ff6b66;
+@define-color green    #5fe36f;
+@define-color yellow   #ffe14d;
+@define-color blue     #5cc8ff;
+@define-color purple   #b8b8b8;
+@define-color cyan     #5cc8ff;
+@define-color gray     #b8b8b8;
+@define-color magenta  #e6e6e6;
+@define-color teal1    #e6e6e6;
+@define-color green1   #e6e6e6;
+@define-color green2   #b8b8b8;
+@define-color orange   #ffb03b;
+@define-color white    #ffffff;
+@define-color fg_dark  #d0d0d0;
+@define-color bg0      #000000;
+@define-color bg1      #000000;
+@define-color bg2      #303030;
+@define-color bg3      #808080;
+
+/* -- Accent Aliases ----------------------------------------------- */
+@define-color rose   @magenta;
+@define-color plum   @purple;
+@define-color mint   @green1;
+@define-color olive  @green2;
+@define-color lime   #e6e6e6;
+@define-color gold   #e6e6e6;
+@define-color teal   @teal1;
+
+@define-color warning  @orange;
+@define-color critical @red;
+
+@define-color ws-unfocused @bg2;
+@define-color ws-focused   @cyan;
+@define-color ws-visible   @purple;
+
+/* -- Semantic tokens --------------------------------------------- */
+@define-color hover_fg @black;
+@define-color block_fg @black;  /* every block here is light: dark text */

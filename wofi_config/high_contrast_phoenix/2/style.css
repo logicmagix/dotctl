@@ -1,0 +1,79 @@
+@define-color bg #000000;          /* opaque black */
+@define-color bg-alt #303030;      /* input field, selected row */
+@define-color border #ffffff;
+@define-color text #ffffff;
+@define-color text-alt #ffffff;
+@define-color accent #ffe14d;      /* selection outline, icons */
+@define-color accent-alt #5cc8ff;  /* selected row text */
+
+* {
+    font-family: 'Px PhoenixEGA 8x16', monospace;
+    font-size: 26px;
+    border-radius: 26px;;
+}
+
+window {
+    margin: 0px;
+    padding: 8px;
+    border: 1px solid @border;
+    background-color: @bg;
+    border-radius: 16px;
+}
+
+#input {
+margin: 4px 8px;
+    padding: 8px;
+    border: none;
+    color: @text-alt;
+    background-color: @bg-alt;
+    border-radius: 12px;
+}
+
+#inner-box {
+    margin: 4px;
+    padding: 8px;
+    background-color: transparent;
+}
+
+#outer-box {
+    margin: 4px;
+    padding: 8px;
+    background-color: transparent;
+}
+
+#scroll {
+    margin: 0px;
+    padding: 8px;
+    background-color: transparent;
+}
+
+#entry {
+    padding: 6px 8px;
+    background-color: transparent;
+    border-radius: 8px;
+}
+
+#entry:selected {
+    background-color: @bg-alt;
+    border: 1px solid @accent;
+}
+
+#text {
+    color: @text;
+    margin: 2px;
+}
+
+#entry:selected #text {
+    color: @accent-alt;
+    font-weight: bold;
+}
+
+#input image {
+    color: @accent;
+}
+
+#input * {
+    outline: 2px solid @accent;
+    border-radius: 8px;
+}
+

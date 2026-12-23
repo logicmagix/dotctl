@@ -68,12 +68,21 @@ the file after a hand edit; `dotctl watch` auto-applies on save.
 
 ## Included content
 
-**Colors** (5): `coyote`, `decay_green`, `forest`, `gruvbox`, `tokyo_night`
+**Colors** (6): `coyote`, `decay_green`, `forest`, `gruvbox`, `high_contrast`, `tokyo_night`
 **Fonts** (2): `meslo`, `phoenix`
 **Waybar variants** (4): `pill_full`, `pill_minimal`, `console_full`, `console_minimal`
 **Waybar decorators** (console-only): `pointed`, `round`
 **Launcher logos** (14): `tux`, `arch`, `gentoo`, `debian`, `void`, `nixos`, `fedora`, `fedora_inverse`, `endeavouros`, `cachyos`, `opensuse`, `artix`, `slackware`, `slackware_inverse`
-**Wallpaper themes** (6): `coyote`, `decay_green`, `forest`, `gruvbox`, `ocean`, `tokyo_night`
+**Wallpaper themes** (7): `coyote`, `decay_green`, `forest`, `gruvbox`, `high_contrast`, `ocean`, `tokyo_night`
+
+`high_contrast` is the plain, easy-to-read option: white text on pure
+black, with color kept for focus, warnings and terminal output. For the
+full effect, with larger text and a solid bar:
+
+```sh
+dotctl set -c high_contrast -w high_contrast --waybar-transparent off --waybar-opacity 1.00
+dotctl set --font-size 22     # optional
+```
 
 ## Requirements
 

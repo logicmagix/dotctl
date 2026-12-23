@@ -16,6 +16,10 @@
   }
 }
 
+/* Text on the olive / plum / ws-visible blocks. Defaults to white; a palette
+   with light blocks can redefine it (the last definition wins). */
+@define-color block_fg @white;
+
 /* PALETTE:BEGIN - replaced at apply time by dotctl */
 /* -- forest palette (canonical default - replaced at apply time) --- */
 @define-color black    #141410;
@@ -220,7 +224,7 @@ tooltip {
 
 /* Visible on unfocused output */
 #workspaces button.visible {
-  color: @white;
+  color: @block_fg;
   background: @ws-visible;
 }
 
@@ -254,7 +258,7 @@ tooltip {
 /* CPU temperature */
 #custom-cputemp {
   background: @olive;
-  color: @white;
+  color: @block_fg;
   padding-left: 13px;
   padding-right: 11px;
 }
@@ -284,7 +288,7 @@ tooltip {
 /* GPU info */
 #custom-gpu {
   background: @olive;
-  color: @white;
+  color: @block_fg;
   padding-left: 13px;
   padding-right: 11px;
 }
@@ -415,13 +419,13 @@ tooltip {
 
 /* App launcher blocks */
 #custom-terminal         { background: @mint;  color: @black; }
-#custom-files          { background: @plum;  color: @white; }
-#custom-editor          { background: @olive; color: @white; }
+#custom-files          { background: @plum;  color: @block_fg; }
+#custom-editor          { background: @olive; color: @block_fg; }
 #custom-browser          { background: @gold;  color: @black; }
 
 /* System modules (right side) */
 #tray        { background: @black; }
-#network     { background: @plum;  color: @white; }
+#network     { background: @plum;  color: @block_fg; }
 /* AUDIO:BEGIN */
 #custom-audio  { background: @rose;  color: @black; }
 /* AUDIO:END */
