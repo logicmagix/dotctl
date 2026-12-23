@@ -223,6 +223,17 @@ bind = ALT, B, exec, keybinds   # Keybinds cheatsheet
 preview without spawning wofi. `KEYBINDS_HEADER_COLOR=#83a598` and
 `HYPR_CONF=...` override the defaults.
 
+#### Popup and text size
+
+The cheatsheet and the app launcher shrink to fit the focused monitor
+each time they open, allowing for scaling, rotation and the bar. To force
+a size, set `KEYBINDS_WIDTH` / `KEYBINDS_HEIGHT` or `LAUNCHER_WIDTH` /
+`LAUNCHER_HEIGHT` (pixels, or a percentage like `80%`) in the environment
+Hyprland starts with.
+
+Text size is the "wofi text size" step in `dotctl configure`, or
+`dotctl set --wofi-font-size 18`. It applies to every wofi menu.
+
 ## Quick start
 
 First-time setup walks every axis:
@@ -396,6 +407,8 @@ State doesn't exist yet. Run `dotctl configure` once to seed it.
 The VPN module is opt-in at install time. Re-run `install.sh` and pick
 "yes" at the VPN gate, or manually symlink `vpnctl` and
 `vpn-status-indicator` from `stage/modules/` onto `PATH`.
+Then run `vpnctl setup` (or `dotctl vpn setup`) to create `/etc/openvpn/`,
+fetch the server configs, and store your NordVPN service credentials.
 
 **Waybar launcher / power click does nothing.**
 Make sure `dotctl` is on `PATH`: `command -v dotctl`. It's symlinked
@@ -466,6 +479,7 @@ dotctl/
     ├── dotctl                the CLI (single bash script)
     ├── dotctl.1              the man page (source; installed gzipped)
     ├── modules/              power, launcher, cputemp, gputemp, audio-*, vpnctl, keybinds, …
+    ├── lib/                  shell helpers sourced by modules (wofi popup sizing)
     ├── cycle/                cycle-hyprpaper-* scripts + _cycle-hyprpaper.template
     ├── hypr/                 sourceable hyprland snippets + color template
     └── snippets/             extras (waybar css/jsonc snippets, vpn setup README)

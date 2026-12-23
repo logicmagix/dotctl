@@ -169,6 +169,11 @@ the cache refreshes automatically when .desktop files change.
 also forces the icon index to be rescanned.
 .B --include-terminal
 lists Terminal=true apps, which are hidden by default.
+The menu shrinks to fit the focused monitor; set
+.B LAUNCHER_WIDTH
+/
+.B LAUNCHER_HEIGHT
+(pixels or a percentage) to force a size.
 .TP
 .B power
 Wofi power menu (lock / poweroff / reboot / sleep / hibernate / logout); the waybar power button's
@@ -299,8 +304,25 @@ the opt-in VPN module's CLI. Unlike the module commands above, vpnctl
 remains a standalone command on PATH (system setup such as the shipped
 systemd unit references
 .I /usr/local/bin/vpnctl
-directly); this is just a dotctl front door. Errors with a pointer to the
-setup docs when the VPN module isn't installed.
+directly); this is just a dotctl front door. Errors with a pointer to
+.B vpnctl setup
+when the VPN module isn't installed.
+.TP
+.B "vpn setup"
+Interactive first-time setup for the VPN module: creates
+.IR /etc/openvpn " and " /var/log/openvpn ,
+creates the
+.I ~/nordvpn/ovpn_udp
+pool (offering to download NordVPN's current .ovpn bundle into it), prompts
+for the NordVPN
+.I service
+credentials (not the account login) and writes them to
+.I /etc/openvpn/nordvpn.auth
+as root:root 0600, then points
+.I /etc/openvpn/nordvpn.conf
+at a random live server or a filename you type. Re-running it keeps existing
+credentials and the current default unless you say otherwise. Works from the
+repo copy even before the module is symlinked onto PATH.
 .TP
 .BI "cycle " "target direction"
 Step a cycle. The two entry points intended for keybinds.
@@ -827,6 +849,11 @@ bind = ALT, B, exec, keybinds   # Keybinds cheatsheet
 .PP
 .B keybinds --print
 dumps the same output to stdout for preview/debugging.
+The popup shrinks to fit the focused monitor; set
+.B KEYBINDS_WIDTH
+/
+.B KEYBINDS_HEIGHT
+(pixels or a percentage) to force a size.
 See
 .BR keybinds (1)
 or

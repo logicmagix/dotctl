@@ -89,6 +89,8 @@ ENV
                          (default: ~/.config/hypr/hyprland.conf or .lua)
   KEYBINDS_HEADER_COLOR  Pango color for section headers
                          (default: #83a598)
+  KEYBINDS_WIDTH         Popup size in pixels, or a percentage like 80%
+  KEYBINDS_HEIGHT        (default: 750x1100, shrunk to fit the focused monitor)
 EOF
     exit 0;;
   --print) PRINT_ONLY=true;;
@@ -464,13 +466,20 @@ if [[ "$PRINT_ONLY" == "true" ]]; then
   exit 0
 fi
 
+# shellcheck source=../lib/wofi-fit.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/wofi-fit.sh"
+# Horizontal margin: 10px gap per side, plus the 24px the theme's #outer-box
+# margin/padding adds on top of the size wofi is asked for. Vertical: the 35px
+# bottom offset below (which absorbs that 24px), plus a 10px gap at the top.
+wofi_fit 750 1100 44 45
+
 render | wofi \
   --dmenu \
   --allow-markup \
   --prompt 'Keybindings' \
   --location 7 \
-  --width 750 \
-  --height 1100 \
+  --width "${KEYBINDS_WIDTH:-$FIT_W}" \
+  --height "${KEYBINDS_HEIGHT:-$FIT_H}" \
   --xoffset 10 \
   --yoffset -35 \
   --insensitive

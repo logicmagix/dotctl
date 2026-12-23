@@ -1593,9 +1593,15 @@ prompt_select() {
 # prompt_font_size LABEL DEFAULT
 # Walks the FONT_SIZE_LADDER plus a "custom..." entry. Custom opens a free-form
 # read loop validated by validate_font_size. Returns the chosen numeric value.
+# A current value missing from the ladder (custom, or wofi's default 26) is
+# slotted in, so [enter] keeps it instead of falling back to the first entry.
 prompt_font_size() {
   local label="$1" default="$2"
-  local opts=( "${FONT_SIZE_LADDER[@]}" "custom|enter a different value" )
+  local opts=( "${FONT_SIZE_LADDER[@]}" )
+  if [[ -n "$default" ]] && ! _in_list "$default" "${opts[@]}"; then
+    mapfile -t opts < <(printf '%s\n' "${opts[@]}" "$default" | LC_ALL=C sort -g)
+  fi
+  opts+=( "custom|enter a different value" )
   local picked
   picked=$(prompt_select "$label" "$default" "${opts[@]}")
   if [[ "$picked" == "custom" ]]; then
@@ -1756,7 +1762,7 @@ EOF
 
   WOFI_COLOR=$(prompt_select      "[5/$total] wofi color"               "$WOFI_COLOR"   "${wofi_colors[@]}")
   WOFI_FONT=$(prompt_select       "      wofi font"                "$WOFI_FONT"    "${wofi_fonts[@]}")
-  WOFI_FONT_SIZE=$(prompt_font_size  "      wofi font size"           "$WOFI_FONT_SIZE")
+  WOFI_FONT_SIZE=$(prompt_font_size  "      wofi text size (app launcher, keybinds cheatsheet, menus)" "$WOFI_FONT_SIZE")
 
   # Build wofi variant options with descriptions. detect_wofi_variants returns
   # plain numbers; we tag known variants with a human-readable hint and leave
@@ -2432,9 +2438,14 @@ run_module() {
 # opt-in with system-level setup, and the shipped systemd unit hardcodes
 # ExecStart=/usr/local/bin/vpnctl. This just gives it a dotctl front door.
 cmd_vpn() {
-  command -v vpnctl >/dev/null 2>&1 ||
-    die "vpnctl is not installed - rerun install.sh and opt in to the VPN module (setup: stage/snippets/vpn/README.md)"
-  exec vpnctl "$@"
+  if command -v vpnctl >/dev/null 2>&1; then
+    exec vpnctl "$@"
+  fi
+  # `setup` is the one thing worth running before the module is on PATH: it
+  # builds /etc/openvpn and the .ovpn pool, which do not depend on the symlink.
+  # Fall back to the repo copy for that alone.
+  [[ "${1:-}" == setup ]] && run_module vpnctl "$@"
+  die "vpnctl is not installed - rerun install.sh and opt in to the VPN module, then run \`dotctl vpn setup\`"
 }
 
 cmd_launcher() {
@@ -2501,6 +2512,9 @@ ACTIONS
                                    (waybar workspace-arrow on-click)
   vpn [cmd...]                     Pass through to vpnctl (opt-in VPN module;
                                    stays on PATH - see \`vpnctl help\`)
+  vpn setup                        Interactive OpenVPN/NordVPN setup: creates
+                                   /etc/openvpn + the .ovpn pool, prompts for
+                                   your NordVPN service credentials
   cycle <wallpaper|waybar> <next|prev>
                                    Keybind entry points
   sync <target> <source>           Copy color/font from one element to another

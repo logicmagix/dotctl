@@ -641,6 +641,7 @@ fi
 # extra to do here. `stage/snippets/vpn/README.md` documents OpenVPN setup.
 if (( WANT_VPN == 1 )); then
   info "VPN setup docs: $STAGE/snippets/vpn/README.md"
+  info "VPN first-time setup (dirs, server configs, credentials): vpnctl setup"
 fi
 
 # ── Wallpapers ──────────────────────────────────────────────────────────────

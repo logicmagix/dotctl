@@ -367,6 +367,14 @@ fi
 
 done < "$CACHE_FILE"
 
+# shellcheck source=../lib/wofi-fit.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/wofi-fit.sh"
+# Margins: 10px gap per side, plus the 24px the theme's #outer-box
+# margin/padding adds on top of the size wofi is asked for.
+wofi_fit 500 1000 44 44
+menu_width="${LAUNCHER_WIDTH:-$FIT_W}"
+menu_height="${LAUNCHER_HEIGHT:-$FIT_H}"
+
 # Menu loop (ignore header clicks)
 while :; do
   selection="$(
@@ -374,7 +382,7 @@ while :; do
   | wofi --dmenu --allow-markup --allow-images \
        --define=dmenu-parse_action=true \
        --prompt "Launch" \
-       --location 1 --width 500 --height 1000 \
+       --location 1 --width "$menu_width" --height "$menu_height" \
        --xoffset 10 --yoffset 10 \
        --cache-file /dev/null \
        --insensitive --matching fuzzy

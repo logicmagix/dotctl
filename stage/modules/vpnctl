@@ -99,6 +99,7 @@ usage() {
 Usage: vpnctl <command> [args...]
 
 Commands:
+  setup            Interactive first-time setup: dirs, server configs, credentials, default server
   on [file]        Connect (daemonized) using DEFAULT_CONF or OVPN file (relative to \$OVPN_DIR)
   up [file]        Foreground connect (exec; for systemd Type=simple units)
   off              Disconnect (kill OpenVPN)
@@ -291,28 +292,16 @@ vpn_random() {
     echo "OVPN dir not found: $OVPN_DIR" >&2
     exit 1
   fi
-  local cfg host tries=0
-  while (( tries < RANDOM_TRIES )); do
-    if command -v shuf >/dev/null 2>&1; then
-      cfg=$(ls "$OVPN_DIR"/*.ovpn 2>/dev/null | shuf -n1)
-    else
-      cfg=$(ls "$OVPN_DIR"/*.ovpn 2>/dev/null | sort -R | head -n1)
+  local cfg
+  if ! cfg=$(random_live_cfg); then
+    if (( $(ovpn_count) == 0 )); then
+      echo "No .ovpn files found" >&2
+      exit 1
     fi
-    [[ -z "$cfg" ]] && { echo "No .ovpn files found"; exit 1; }
-    host=$(cfg_host "$cfg")
-    if host_resolves "$host"; then
-      break
-    fi
-    echo "Skipping $(basename "$cfg"): $host does not resolve (retired server)"
-    cfg=""
-    (( tries++ ))
-  done
-  if [[ -z "$cfg" ]]; then
     echo "No live server found in $RANDOM_TRIES picks. The config pool looks stale;" >&2
     echo "run 'vpnctl stale' to list dead configs, or download a fresh set." >&2
     exit 1
   fi
-  cfg=$(basename "$cfg")
   echo "Randomly selected server: $cfg"
   vpn_on "$cfg"
 }
@@ -597,6 +586,221 @@ autostart_stat() {
   fi
 }
 
+# --- SETUP -----------------------------------------------------------------
+
+# NordVPN publishes one zip holding every server's .ovpn (ovpn_udp/ + ovpn_tcp/).
+NORD_OVPN_URL="https://downloads.nordcdn.com/configs/archives/servers/ovpn.zip"
+
+# ask_yn PROMPT DEFAULT(y|n)
+ask_yn() {
+  local prompt="$1" default="${2:-n}" hint='[y/N]' reply
+  [[ "$default" == y ]] && hint='[Y/n]'
+  read -r -p "$prompt $hint " reply || true
+  reply="${reply:-$default}"
+  [[ "$reply" =~ ^[Yy] ]]
+}
+
+ovpn_count() {
+  find "$OVPN_DIR" -maxdepth 1 -name '*.ovpn' 2>/dev/null | wc -l
+}
+
+# Print the basename of a random config whose server still resolves; return 1
+# after RANDOM_TRIES misses (or an empty pool). Shared by `random` and `setup`.
+random_live_cfg() {
+  local cfg host tries=0
+  while (( tries < RANDOM_TRIES )); do
+    if command -v shuf >/dev/null 2>&1; then
+      cfg=$(ls "$OVPN_DIR"/*.ovpn 2>/dev/null | shuf -n1)
+    else
+      cfg=$(ls "$OVPN_DIR"/*.ovpn 2>/dev/null | sort -R | head -n1)
+    fi
+    [[ -z "$cfg" ]] && return 1
+    host=$(cfg_host "$cfg")
+    if host_resolves "$host"; then
+      basename "$cfg"
+      return 0
+    fi
+    echo "Skipping $(basename "$cfg"): $host does not resolve (retired server)" >&2
+    (( tries++ ))
+  done
+  return 1
+}
+
+# Fetch NordVPN's bundle and drop the UDP configs into OVPN_DIR. Existing
+# files with the same name are overwritten (newer bundle wins); configs the
+# provider has since retired are left in place - `vpnctl stale` finds those.
+setup_download_configs() {
+  if ! command -v curl >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
+    echo "  curl and unzip are needed to fetch the bundle. Install them, or copy" >&2
+    echo "  your provider's .ovpn files into $OVPN_DIR by hand." >&2
+    return 1
+  fi
+  local tmp
+  tmp=$(mktemp -d) || return 1
+  echo "  Downloading $NORD_OVPN_URL ..."
+  if ! curl -fL --progress-bar -o "$tmp/ovpn.zip" "$NORD_OVPN_URL"; then
+    echo "  Download failed." >&2
+    rm -rf "$tmp"
+    return 1
+  fi
+  echo "  Extracting UDP configs ..."
+  if ! unzip -q "$tmp/ovpn.zip" 'ovpn_udp/*' -d "$tmp"; then
+    echo "  unzip failed (bundle layout changed?)." >&2
+    rm -rf "$tmp"
+    return 1
+  fi
+  find "$tmp/ovpn_udp" -maxdepth 1 -name '*.ovpn' -exec mv -f -t "$OVPN_DIR" {} +
+  rm -rf "$tmp"
+  echo "  $(ovpn_count) configs now in $OVPN_DIR"
+}
+
+# Prompt for the NordVPN *service* credentials and write AUTH_FILE as
+# root:root 0600. The password is read without echo and staged through a
+# mktemp file (already 0600) so it never appears on a command line.
+setup_credentials() {
+  local user pass pass2 tmp
+  echo
+  echo "Credentials ($AUTH_FILE):"
+  echo "  These are NordVPN's *service credentials*, not your account login."
+  echo "  Nord Account -> NordVPN -> Manual setup -> Service credentials."
+  if $SUDO test -s "$AUTH_FILE" 2>/dev/null; then
+    echo "  $AUTH_FILE already exists."
+    if ! ask_yn "  Replace it?" n; then
+      echo "  Keeping the existing credentials."
+      return 0
+    fi
+  fi
+  while :; do
+    read -r -p "  Service username: " user
+    [[ -n "$user" ]] && break
+    echo "  Username cannot be empty."
+  done
+  while :; do
+    read -rs -p "  Service password: " pass; echo
+    read -rs -p "  Repeat password:  " pass2; echo
+    if [[ -z "$pass" ]]; then
+      echo "  Password cannot be empty."
+    elif [[ "$pass" != "$pass2" ]]; then
+      echo "  Passwords do not match."
+    else
+      break
+    fi
+  done
+  tmp=$(mktemp) || return 1
+  printf '%s\n%s\n' "$user" "$pass" > "$tmp"
+  if $SUDO install -m 600 -o root -g root "$tmp" "$AUTH_FILE"; then
+    echo "  Wrote $AUTH_FILE (root:root, 0600)."
+  else
+    echo "  Failed to write $AUTH_FILE." >&2
+    rm -f "$tmp"
+    return 1
+  fi
+  rm -f "$tmp"
+  unset pass pass2
+}
+
+# Point DEFAULT_CONF at a config in the pool: keep a working link, else offer
+# a random live server or a typed filename.
+setup_default_conf() {
+  local target cfg choice
+  echo
+  echo "Default server ($DEFAULT_CONF):"
+  target=$(readlink -f "$DEFAULT_CONF" 2>/dev/null || true)
+  if [[ -n "$target" && -f "$target" ]]; then
+    echo "  currently -> $(basename "$target")"
+    ask_yn "  Keep it?" y && return 0
+  elif [[ -e "$DEFAULT_CONF" || -L "$DEFAULT_CONF" ]]; then
+    echo "  currently a dangling link - it will be replaced."
+  fi
+  if (( $(ovpn_count) == 0 )); then
+    echo "  No .ovpn files in $OVPN_DIR yet - skipping. Later: vpnctl use <file>"
+    return 0
+  fi
+  echo "  1) random live server   2) type a filename   3) skip"
+  read -r -p "  pick [1]: " choice
+  choice="${choice:-1}"
+  case "$choice" in
+    1)
+      if ! cfg=$(random_live_cfg); then
+        echo "  No live server found in $RANDOM_TRIES picks - skipping. See 'vpnctl stale'." >&2
+        return 0
+      fi
+      ;;
+    2)
+      read -r -p "  filename (relative to $OVPN_DIR): " cfg
+      if [[ ! -f "$OVPN_DIR/$cfg" ]]; then
+        echo "  Not found: $OVPN_DIR/$cfg" >&2
+        return 1
+      fi
+      ;;
+    *)
+      echo "  Skipped. Later: vpnctl use <file>"
+      return 0
+      ;;
+  esac
+  $SUDO ln -sfn "$OVPN_DIR/$cfg" "$DEFAULT_CONF" || return 1
+  echo "  $DEFAULT_CONF -> $cfg"
+}
+
+vpn_setup() {
+  if [[ ! -t 0 ]]; then
+    echo "vpnctl setup is interactive - run it from a terminal." >&2
+    exit 1
+  fi
+  echo "=== vpnctl setup ==="
+  echo "Creates the OpenVPN layout vpnctl expects and stores your NordVPN"
+  echo "service credentials. Privileged steps go through sudo."
+  echo
+  if command -v openvpn >/dev/null 2>&1; then
+    echo "openvpn: $(command -v openvpn)"
+  else
+    echo "WARNING: openvpn is not installed (emerge net-vpn/openvpn, apt install openvpn,"
+    echo "         pacman -S openvpn, ...). 'vpnctl on' will fail until it is."
+  fi
+
+  echo
+  echo "Directories:"
+  $SUDO mkdir -p "$CONFIG_DIR" "$(dirname "$LOG_FILE")" || exit 1
+  echo "  $CONFIG_DIR  $(dirname "$LOG_FILE")  (root)"
+  mkdir -p "$OVPN_DIR" || exit 1
+  echo "  $OVPN_DIR  (your .ovpn pool)"
+
+  echo
+  local n
+  n=$(ovpn_count)
+  echo "Server configs: $n .ovpn files in $OVPN_DIR"
+  if (( n == 0 )); then
+    if ask_yn "  Download NordVPN's config bundle now (~70 MB zip)?" y; then
+      setup_download_configs || true
+    else
+      echo "  Copy your provider's .ovpn files into $OVPN_DIR and re-run setup,"
+      echo "  or set the default by hand later: vpnctl use <file>"
+    fi
+  elif ask_yn "  Refresh the pool from NordVPN's current bundle?" n; then
+    setup_download_configs || true
+  fi
+
+  setup_credentials || exit 1
+  setup_default_conf || exit 1
+
+  echo
+  echo "Done. Next:"
+  echo "  vpnctl on                     connect using the default server"
+  echo "  vpnctl random | vpnctl pick   connect to another server"
+  echo "  vpnctl autostart on           connect at boot"
+  echo "  dotctl set --waybar-vpn on    show the VPN block in waybar"
+  echo "  Passwordless sudo for the menu: see 'Sudo behavior' in"
+  echo "  stage/snippets/vpn/README.md."
+  if command -v openvpn >/dev/null 2>&1 \
+     && [[ -f "$(readlink -f "$DEFAULT_CONF" 2>/dev/null)" ]] \
+     && $SUDO test -s "$AUTH_FILE" 2>/dev/null; then
+    echo
+    if ask_yn "Test the connection now (vpnctl on)?" n; then
+      vpn_on
+    fi
+  fi
+}
+
 vpn_menu() {
   # Needs wofi
   if ! command -v wofi >/dev/null 2>&1; then
@@ -694,6 +898,7 @@ case "$cmd" in
   random)     vpn_random ;;
   stale)      vpn_stale ;;
   use)        vpn_use "$@" ;;
+  setup)      vpn_setup ;;
   pick)       vpn_pick ;;
   locs)       vpn_locs ;;
   menu)       vpn_menu ;;

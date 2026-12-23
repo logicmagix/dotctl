@@ -62,6 +62,36 @@ so only `custom/vpn` gets added.
 The scripts expect a standard OpenVPN layout. They default to NordVPN's
 filename conventions but work with any provider that ships `.ovpn` files.
 
+### Guided setup (recommended)
+
+```bash
+vpnctl setup        # or: dotctl vpn setup
+```
+
+The wizard does everything the manual sections below describe:
+
+1. Creates `/etc/openvpn/` and `/var/log/openvpn/` (via sudo) and
+   `~/nordvpn/ovpn_udp/` for the server pool.
+2. If the pool is empty, offers to download NordVPN's current `.ovpn`
+   bundle (`curl` + `unzip`) and unpack the UDP configs into it. On an
+   existing pool it offers a refresh instead.
+3. Prompts for your NordVPN **service credentials** (Nord Account ->
+   NordVPN -> Manual setup -> Service credentials; these are *not* your
+   account email/password). The password is read without echo and the
+   pair is written to `/etc/openvpn/nordvpn.auth` as `root:root 0600`.
+   An existing auth file is kept unless you choose to replace it.
+4. Points `/etc/openvpn/nordvpn.conf` at a random server that still
+   resolves, or at a filename you type.
+5. Offers to run `vpnctl on` as a connection test.
+
+It is safe to re-run: existing credentials and a working default link
+are left alone unless you say otherwise. If you use another provider or
+changed the paths at the top of `vpnctl`, the wizard follows those
+variables; skip the download step and drop your own `.ovpn` files into
+the pool directory instead.
+
+The rest of this section is the manual equivalent.
+
 ### Minimal setup (one fixed server)
 
 ```bash
