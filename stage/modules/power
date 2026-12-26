@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 
 # Toggle: if any wofi is open, close it
 if pgrep -x wofi >/dev/null; then
@@ -63,31 +63,30 @@ if command -v hyprlock >/dev/null 2>&1; then
   lock_cmd="hyprlock"
 fi
 
-# Build the entry list; ~58px per row + ~60px for the prompt.
+# Build the entry list.
 entries=""
-rows=0
 if [ -n "$lock_cmd" ]; then
   entries="󰌾 Lock
 "
-  rows=1
 fi
 entries="${entries}󰐥 Poweroff
 󰜉 Reboot"
-rows=$((rows + 2))
 if [ -n "$suspend_cmd" ]; then
   entries="$entries
 󰒲 Sleep"
-  rows=$((rows + 1))
 fi
 if [ -n "$hibernate_cmd" ]; then
   entries="$entries
 󰤄 Hibernate"
-  rows=$((rows + 1))
 fi
 entries="$entries
 󰍃 Logout"
-rows=$((rows + 1))
-height=$((60 + rows * 58))
+
+# shellcheck source=../lib/wofi-fit.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/wofi-fit.sh"
+# Margins: 10px gap per side, plus the 24px the theme's #outer-box
+# margin/padding adds on top of the size wofi is asked for.
+wofi_fit_menu "$entries" 44 44
 
 # Open a small power menu in the top-left
 choice="$(
@@ -96,8 +95,8 @@ choice="$(
        --prompt 'Power Menu' \
        --location 1 \
        --insensitive \
-       --width 300 \
-       --height "$height" \
+       --width "$FIT_W" \
+       --height "$FIT_H" \
        --xoffset 10 \
        --yoffset 10
 )"
