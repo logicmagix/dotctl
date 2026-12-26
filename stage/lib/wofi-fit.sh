@@ -47,16 +47,23 @@ wofi_fit_menu() {
   # Two spare columns: icons and emoji are wider than one character cell.
   local w=$(( (cols + 2) * font * 62 / 100 + 70 ))
 
-  # Icon rows are as tall as the symbol font's line; the pixel font on its own
-  # is only one em tall.
-  line_h=$(( font * 13 / 10 ))
-  if [[ "$entries" != *[^[:ascii:]]* ]] && grep -q "font-family:.*Phoenix" "$css" 2>/dev/null; then
-    line_h=$font
+  # Line height depends on which font supplies the tallest glyph in a row.
+  line_h=$(( font * 5 / 4 ))
+  if grep -q "font-family:.*Phoenix" "$css" 2>/dev/null; then
+    local LC_ALL=C
+    case "$entries" in
+      *$'\xf3'*)       line_h=$(( line_h + 1 )) ;;     # Nerd Font icons (U+F0000 up)
+      *[$'\x80'-$'\xff']*) line_h=$(( font * 6 / 5 )) ;;  # emoji
+      *)              line_h=$(( font - 1 )) ;;       # plain text
+    esac
   fi
   # GTK never makes the search box shorter than 56px.
   input_h=$(( line_h + 25 ))
   (( input_h < 56 )) && input_h=56
-  local h=$(( rows * (line_h + 18) + input_h + 66 ))
+  # Every row is as tall as the selected one (18px padding + 2px border). The
+  # 34 leaves the same gap below the last row as above the first; the theme's
+  # full bottom padding looks like an empty slot.
+  local h=$(( rows * (line_h + 20) + input_h + 34 ))
   (( w < 240 )) && w=240
   wofi_fit "$w" "$h" "$margin_x" "$margin_y"
 }
