@@ -758,7 +758,18 @@ Load a preset as the baseline, then apply any other flags on top.
 .SH HYPRLAND INTEGRATION
 .B install.sh
 drops two sourceable snippets into
-.IR ~/.config/hypr/ :
+.IR ~/.config/hypr/ ,
+in the format of your hyprland config:
+.I .conf
+(hyprlang, shown below) or
+.I .lua
+(v0.55+). The format is the one chosen in
+.BR "dotctl configure" ;
+before the wizard has run it is Lua if
+.I hyprland.lua
+exists. After switching formats,
+.B dotctl apply
+adds the matching files and leaves the old ones in place.
 .TP
 .I dotctl-keybinds.conf
 Ships the cycle and audio-output binds. Uses hardcoded
@@ -787,6 +798,15 @@ of
 .EX
 source = ~/.config/hypr/dotctl-keybinds.conf
 source = ~/.config/hypr/dotctl-colors.conf
+.EE
+.PP
+For
+.IR hyprland.lua ,
+use these instead:
+.PP
+.EX
+dofile(os.getenv("HOME") .. "/.config/hypr/dotctl-keybinds.lua")
+dofile(os.getenv("HOME") .. "/.config/hypr/dotctl-colors.lua")
 .EE
 .PP
 Then
