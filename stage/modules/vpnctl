@@ -1069,10 +1069,9 @@ vpn_menu() {
   fi
 
   # Build menu entries. The boot entry shows the current state and toggles it.
-  local boot
+  local boot entries lib
   boot=$(autostart_status)
-  choice="$(
-    printf '%s\n' \
+  entries=$(printf '%s\n' \
       "Connect (default)" \
       "Connect (random)" \
       "Pick server" \
@@ -1081,13 +1080,24 @@ vpn_menu() {
       "Killswitch OFF" \
       "Killswitch status" \
       "Connect at boot: ${boot^^}" \
-      "Full status (terminal)" \
+      "Full status (terminal)")
+
+  # A bare copy in /usr/local/bin has no lib/ next to it: use a fixed size.
+  FIT_W=550 FIT_H=500
+  lib="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/wofi-fit.sh"
+  # Margins: the offset below, the 24px the theme's #outer-box adds (absorbed
+  # by the negative x offset), and a 10px gap on the far side.
+  # shellcheck source=../lib/wofi-fit.sh
+  [[ -r "$lib" ]] && source "$lib" && wofi_fit_menu "$entries" 65 44
+
+  choice="$(
+    printf '%s\n' "$entries" \
     | wofi --dmenu \
            --prompt 'VPN' \
            --location 3 \
            --insensitive \
-           --width 550 \
-           --height 500 \
+           --width "$FIT_W" \
+           --height "$FIT_H" \
            --xoffset -55 \
            --yoffset 10
   )" || exit 0

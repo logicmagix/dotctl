@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 
 # audio-output lives next to this script, not on PATH (both are dispatched
 # through `dotctl <name>`), so call it sibling-relative.
@@ -10,18 +10,25 @@ if pgrep -x wofi >/dev/null; then
   exit 0
 fi
 
+entries='🎧 Headset
+🖥️ Speakers (HDMI)
+🎚️ AUX / Analog
+🔵 Bluetooth'
+
+# shellcheck source=../lib/wofi-fit.sh
+source "$here/../lib/wofi-fit.sh"
+# Margins: the offset below, the 24px the theme's #outer-box adds (absorbed by
+# the negative x offset), and a 10px gap on the far side.
+wofi_fit_menu "$entries" 45 49
+
 choice="$(
-  printf '%s\n' \
-    '🎧 Headset' \
-    '🖥️ Speakers (HDMI)' \
-    '🎚️ AUX / Analog' \
-    '🔵 Bluetooth' |
+  printf '%s\n' "$entries" |
   wofi --dmenu \
        --prompt 'Audio output' \
        --location 3 \
        --insensitive \
-       --width 420 \
-       --height 280 \
+       --width "$FIT_W" \
+       --height "$FIT_H" \
        --xoffset -35 \
        --yoffset 15
 )"
