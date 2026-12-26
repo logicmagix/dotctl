@@ -512,9 +512,18 @@ validate_waybar_audio()         { _in_list "$1" on off; }
 validate_waybar_launcher()      { _in_list "$1" on off; }
 # Is the battery module actually meaningful? Only on machines that expose a
 # battery power supply (laptops). Uses the native waybar `battery` module, so
-# there's no binary to check - just the presence of /sys/class/power_supply/BAT*.
+# there's no binary to check. Match on the supply's type, not its name: most
+# laptops call it BAT0, but Macs on the macsmc driver expose macsmc-battery.
+# scope=Device is a peripheral's own battery (wireless mouse, headset), which
+# waybar ignores too.
 waybar_battery_available() {
-  compgen -G '/sys/class/power_supply/BAT*' >/dev/null 2>&1
+  local d
+  for d in /sys/class/power_supply/*; do
+    [[ -r "$d/type" && $(<"$d/type") == Battery ]] || continue
+    [[ -r "$d/scope" && $(<"$d/scope") == Device ]] && continue
+    return 0
+  done
+  return 1
 }
 validate_waybar_transparent()   { _in_list "$1" on off; }
 validate_waybar_opacity() {
@@ -1237,7 +1246,7 @@ cmd_set() {
   if [[ -n "$new_waybar_battery" ]]; then
     validate_waybar_battery "$new_waybar_battery" || die "invalid waybar battery: $new_waybar_battery (must be on|off)"
     if [[ "$new_waybar_battery" == "on" ]] && ! waybar_battery_available; then
-      die "no battery detected (/sys/class/power_supply/BAT*). The battery module is for laptops - if you're sure, add the module manually."
+      die "no battery detected under /sys/class/power_supply. The battery module is for laptops - if you're sure, add the module manually."
     fi
     WAYBAR_BATTERY="$new_waybar_battery"
   fi
@@ -1288,7 +1297,7 @@ dotctl set [FLAGS]
   --waybar-decor <D>       console decorator glyphs (pointed | round)
   --waybar-gpu <S>         waybar gpu temp module (on | off) - requires gputemp on PATH
   --waybar-vpn <S>         waybar vpn module (on | off) - requires vpnctl + vpn-status-indicator on PATH
-  --waybar-battery <S>     waybar battery module (on | off) - for laptops; needs a /sys/class/power_supply/BAT* battery
+  --waybar-battery <S>     waybar battery module (on | off) - for laptops; needs a battery under /sys/class/power_supply
   --waybar-vram <S>        waybar VRAM usage module (on | off) - sits after the
                            GPU temp block, styled like the RAM module; on a
                            Raspberry Pi it reports V3D busy% (there is no VRAM)

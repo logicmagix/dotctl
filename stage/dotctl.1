@@ -586,8 +586,8 @@ Toggle the waybar battery module - a native
 readout (charge %, charging/plugged icons) shown to the right of the audio
 module. Intended for laptops; when
 .BR on ,
-a battery must be present under
-.IR /sys/class/power_supply/BAT* .
+a system battery (any name) must be present under
+.IR /sys/class/power_supply .
 In the console style it gets its own amber chevron block; in the pill style,
 an amber outlined bubble. When
 .BR off ,

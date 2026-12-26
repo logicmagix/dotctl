@@ -300,11 +300,23 @@ fi
 # Native waybar `battery` module - shows charge % to the right of audio. No
 # binary to symlink; this only decides whether the /* BATTERY */ block stays
 # in the copied waybar configs. Meant for laptops - default yes only when a
-# battery is present under /sys/class/power_supply/BAT*.
+# system battery is present under /sys/class/power_supply. Matched by type, not
+# name (BAT0, macsmc-battery, ...); scope=Device is a peripheral's battery.
+# Keep in step with waybar_battery_available in stage/dotctl.
+
+has_system_battery() {
+  local d
+  for d in /sys/class/power_supply/*; do
+    [[ -r "$d/type" && $(<"$d/type") == Battery ]] || continue
+    [[ -r "$d/scope" && $(<"$d/scope") == Device ]] && continue
+    return 0
+  done
+  return 1
+}
 
 WANT_BATTERY=0
 _bat_default=n
-compgen -G '/sys/class/power_supply/BAT*' >/dev/null 2>&1 && _bat_default=y
+has_system_battery && _bat_default=y
 if confirm "Install the optional battery module (laptop charge % in waybar)?" "$_bat_default"; then
   WANT_BATTERY=1
 fi
