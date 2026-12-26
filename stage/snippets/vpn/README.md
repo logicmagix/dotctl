@@ -4,7 +4,8 @@ An OpenVPN-based VPN status button for waybar, driven by two scripts:
 
 - **`vpn-status-indicator`** - every 5 seconds, reports VPN state as JSON
   for the waybar `custom/vpn` module. State is derived from the presence
-  of a `tun0` interface and an `iptables` killswitch rule.
+  of a `tun0` interface and the marker file `vpnctl` writes while the
+  killswitch is on.
 - **`vpnctl`** - CLI + wofi menu for starting/stopping the OpenVPN process,
   picking a server, and toggling the killswitch.
 
@@ -72,9 +73,9 @@ The wizard does everything the manual sections below describe:
 
 1. Creates `/etc/openvpn/` and `/var/log/openvpn/` (via sudo) and
    `~/nordvpn/ovpn_udp/` for the server pool.
-2. If the pool is empty, offers to download NordVPN's current `.ovpn`
-   bundle (`curl` + `unzip`) and unpack the UDP configs into it. On an
-   existing pool it offers a refresh instead.
+2. If the pool is empty, offers to download NordVPN's current servers
+   (same as `vpnctl update`; needs `curl` + `python3`). On an existing
+   pool it offers a refresh instead.
 3. Prompts for your NordVPN **service credentials** (Nord Account ->
    NordVPN -> Manual setup -> Service credentials; these are *not* your
    account email/password). The password is read without echo and the
@@ -157,9 +158,10 @@ vpnctl status           Process / interface / public IP
 vpnctl list [filter]    List available .ovpn configs
 vpnctl random           Pick random server and connect (skips retired servers)
 vpnctl stale            List configs whose server no longer resolves
+vpnctl update           Download current NordVPN configs (no retired / Dedicated IP servers)
 vpnctl use <file>       Set the default config without connecting
 vpnctl pick             Interactive fzf picker
-vpnctl killswitch on    Enable iptables kill switch (block non-tun0)
+vpnctl killswitch on    Block all internet traffic outside the VPN (LAN stays reachable)
 vpnctl killswitch off
 vpnctl killswitch stat
 vpnctl autostart on     Connect at boot (installs an OpenRC/systemd unit if needed)
@@ -171,6 +173,26 @@ vpnctl menu             wofi menu (what the waybar button calls)
 The waybar button calls `vpnctl menu` on click, which presents a wofi
 dmenu for connect/disconnect/killswitch/pick-server/status, plus a
 `Connect at boot: ON|OFF` entry that toggles `vpnctl autostart`.
+
+### Leak protection
+
+NordVPN's OpenVPN servers tunnel IPv4 only. While connected, `vpnctl` routes
+IPv6 into the tunnel and rejects it there, so sites cannot see your real IPv6
+address. If NetworkManager owns `/etc/resolv.conf`, it also hands NordVPN's DNS
+servers to NetworkManager for the life of the tunnel. `vpnctl on` only reports
+success once traffic really leaves through the tunnel.
+
+The kill switch uses `nftables` when available and `iptables` otherwise. With
+`nftables`, only the VPN, your LAN and the configured server are reachable. It
+stays on if the VPN drops or is switched off, and is cleared by a reboot.
+
+### Refreshing the server pool
+
+`vpnctl update` replaces `ovpn_udp/` and `ovpn_tcp/` with NordVPN's current
+configs, leaving out servers that are retired, offline or Dedicated IP (those
+refuse the login without that add-on). Configs from other providers are kept.
+The previous set is saved next to them as `*.vpnctl-prev`, and nothing changes
+if the download fails.
 
 ## 5. Auto-start at boot (optional)
 
@@ -277,8 +299,8 @@ edit the config to `auth-user-pass /etc/openvpn/nordvpn.auth`.
 
 ## 6. Sudo behavior
 
-`vpnctl` needs root for `openvpn`, `iptables`, `ip6tables`, `kill`, and
-`rm /run/openvpn-*.pid`; `vpnctl autostart` additionally needs
+`vpnctl` needs root for `openvpn`, `nft` (or `iptables` and `ip6tables`),
+`nmcli`, `kill`, and its files in `/run`; `vpnctl autostart` additionally needs
 `rc-update` or `systemctl` (and `tee` + `chmod` into `/etc/init.d` or
 `/etc/systemd/system` the first time). It re-invokes itself with `sudo`
 when needed. Every menu action runs in a terminal window, so a password
@@ -286,7 +308,7 @@ prompt there works; to avoid one every click, add a sudoers drop-in:
 
 ```
 # /etc/sudoers.d/dotctl-vpn
-yourname ALL=(root) NOPASSWD: /usr/sbin/openvpn, /usr/sbin/iptables, /usr/sbin/ip6tables, /bin/kill, /bin/rm /run/openvpn-*.pid
+yourname ALL=(root) NOPASSWD: /usr/sbin/openvpn, /usr/sbin/nft, /usr/bin/nmcli, /usr/sbin/iptables, /usr/sbin/ip6tables, /bin/kill, /bin/rm /run/openvpn-*.pid
 ```
 
 (Paths may differ on your distro - adjust with `command -v openvpn`, etc.)
@@ -298,19 +320,17 @@ yourname ALL=(root) NOPASSWD: /usr/sbin/openvpn, /usr/sbin/iptables, /usr/sbin/i
   while the scripts live in `/usr/local/bin`. Fix the path in the jsonc.
 - **State stuck on OFF**: run `ip link show tun0` - if it says "does not
   exist", OpenVPN isn't actually connected. Try `vpnctl status` for details.
-- **`vpnctl on` reports "no tun0 after 30s"**: the server in the config is
+- **`vpnctl on` reports "no working tunnel after 30s"**: the server in the config is
   unreachable. Providers retire servers without notice, and a pool of
   `.ovpn` files downloaded months ago can be a third dead - the process
   sits retrying a remote that will never answer while the indicator
   correctly shows OFF. Run `vpnctl stale` to list the dead configs
-  (`vpnctl stale | sed "s#^#$HOME/nordvpn/ovpn_udp/#" | xargs rm` prunes
-  them), or download a fresh set from your provider. `vpnctl random`
+  or `vpnctl update` to replace the pool with NordVPN's current servers. `vpnctl random`
   already skips configs whose hostname no longer resolves. OpenVPN's
   output for `vpnctl on` lands in `/var/log/openvpn/nordvpn.log`; raise
   the wait with `VPNCTL_CONNECT_TIMEOUT=60 vpnctl on` on slow links.
   `vpnctl on` rotates that log (`.1`, `.2`) once it passes 10 MB; tune
   with `VPNCTL_LOG_MAX_MB`.
-- **Killswitch class never triggers**: the script checks `iptables -S OUTPUT`
-  for a rule matching `! -o tun0 ... -j REJECT`. If you use a different
-  interface or firewall (ufw, firewalld, nftables), edit the `iptables`
-  block in `vpn-status-indicator` to match.
+- **Killswitch class never triggers**: the indicator looks for
+  `/run/vpnctl-killswitch`. `vpnctl killswitch stat` checks the loaded rules
+  and re-syncs that file.

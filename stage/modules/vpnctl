@@ -26,9 +26,28 @@ LOG_MAX_MB="${VPNCTL_LOG_MAX_MB:-10}"
 LOG_KEEP=2
 # How many random picks to try before giving up on finding a live server.
 RANDOM_TRIES=10
+# Sources for `vpnctl update`, and the fewest servers it will accept before it
+# assumes the download is broken and leaves the current pool alone.
+UPDATE_ZIP_URL="${VPNCTL_ZIP_URL:-https://downloads.nordcdn.com/configs/archives/servers/ovpn.zip}"
+UPDATE_API_URL="${VPNCTL_API_URL:-https://api.nordvpn.com/v1/servers?limit=20000&filters[servers_technologies][identifier]=openvpn_udp}"
+UPDATE_MIN_SERVERS=1000
 # Marker read by vpn-status-indicator (iptables needs root; /run is tmpfs so
 # the marker disappears on reboot together with the rules).
 KS_MARK="/run/vpnctl-killswitch"
+# Tunnel interface name, and the nftables table that holds the kill switch.
+VPN_DEV="${VPN_DEV:-tun0}"
+KS_TABLE="vpnctl_killswitch"
+# NordVPN tunnels IPv4 only, so on a dual-stack network every IPv6 site would
+# see the real address. Route IPv6 into the tunnel and have openvpn answer it
+# with "no route" (recipe from openvpn(8), --block-ipv6); apps fall back to
+# IPv4 at once. The routes vanish with the tunnel, so nothing needs restoring.
+LEAK_OPTS=(
+  --ifconfig-ipv6 fd15:53b6:dead::2/64 fd15:53b6:dead::1
+  --redirect-gateway def1 ipv6
+  --block-ipv6
+)
+# NordVPN's resolvers, reachable through the tunnel.
+VPN_DNS=(103.86.96.100 103.86.99.100)
 # `vpnctl autostart` installs one unit per init system and toggles it in the
 # boot set: /etc/init.d/vpnctl on OpenRC (runs `vpnctl on`/`off`, no
 # supervisor), vpnctl.service on systemd (runs `vpnctl up` in the
@@ -91,7 +110,61 @@ cfg_host() {
 }
 
 host_resolves() {
+  # With the kill switch up and no tunnel, DNS is blocked for every name.
+  [[ -e "$KS_MARK" ]] && ! ip link show "$VPN_DEV" >/dev/null 2>&1 && return 0
   getent ahosts "$1" >/dev/null 2>&1
+}
+
+# openvpn hands the pushed DNS servers to resolvconf, but openresolv refuses to
+# touch a resolv.conf written by NetworkManager ("signature mismatch"), so
+# lookups silently stay with the ISP. In that case give the servers to
+# NetworkManager, attached to the tunnel: a negative priority makes them the
+# only ones used, and NM drops them by itself when the tunnel goes away.
+# NM re-applies the interface when told this and would flush the routes openvpn
+# added (sending everything outside the VPN), so hand it those routes as well.
+vpn_dns_active() {
+  [[ "$(readlink /etc/resolv.conf)" == *systemd* ]] && return 0   # resolved: openvpn handles it
+  local first
+  first=$(awk '$1=="nameserver"{print $2; exit}' /etc/resolv.conf 2>/dev/null)
+  [[ " ${VPN_DNS[*]} " == *" $first "* ]]
+}
+
+# Routes on the tunnel in nmcli form ("net gateway, net gateway"); $1 is 4 or 6.
+tunnel_routes() {
+  ip "-$1" route show dev "$VPN_DEV" 2>/dev/null | awk '
+    /proto kernel/ || $1 ~ /^(fe80|ff00|fd15:53b6:dead):/ { next }
+    { gw = ""; for (i = 2; i < NF; i++) if ($i == "via") gw = " " $(i + 1)
+      printf "%s%s%s", sep, $1, gw; sep = ", " }'
+}
+
+# True when internet traffic really leaves through the tunnel. No IPv6 route at
+# all is fine too; an IPv6 route over another interface is a leak.
+tunnel_carries_traffic() {
+  local a v6
+  for a in 1.1.1.1 208.67.222.222; do
+    ip -4 route get "$a" 2>/dev/null | grep -q " dev $VPN_DEV " || return 1
+  done
+  for a in 2606:4700:4700::1111 3fff::1; do
+    v6=$(ip -6 route get "$a" 2>/dev/null) || continue
+    [[ -z "$v6" || "$v6" == *unreachable* || "$v6" == *" dev $VPN_DEV "* ]] || return 1
+  done
+  return 0
+}
+
+apply_dns() {
+  local i r4 r6
+  r4=$(tunnel_routes 4); r6=$(tunnel_routes 6)
+  for (( i = 0; i < 10; i++ )); do
+    vpn_dns_active && return 0
+    if command -v nmcli >/dev/null 2>&1 && grep -q NetworkManager /etc/resolv.conf 2>/dev/null; then
+      $SUDO nmcli device modify "$VPN_DEV" ipv4.dns "${VPN_DNS[*]}" ipv4.dns-priority -50 \
+        ipv4.routes "$r4" ipv6.routes "$r6" >/dev/null 2>&1
+    fi
+    sleep 0.5
+  done
+  vpn_dns_active && return 0
+  echo "WARNING: could not switch DNS to NordVPN; lookups may still go to your ISP." >&2
+  return 1
 }
 
 usage() {
@@ -107,11 +180,12 @@ Commands:
   list [filter]    List available .ovpn configs (optional grep filter)
   random           Pick random server and connect (skips servers that no longer resolve)
   stale            List configs whose server no longer resolves (retired by provider)
+  update           Download current NordVPN configs, minus retired and Dedicated IP servers
   use <file>       Set DEFAULT_CONF symlink to OVPN file (no connect)
   pick             Interactive pick (requires fzf)
-  killswitch on    Enable iptables kill switch (block non-tun0)
+  killswitch on    Block all internet traffic outside the VPN (LAN stays reachable)
   killswitch off   Disable kill switch
-  killswitch stat  Show kill switch rule presence
+  killswitch stat  Show whether the kill switch is active
   autostart on     Connect at boot (installs an OpenRC or systemd unit if needed)
   autostart off    Do not connect at boot (the current connection is untouched)
   autostart stat   Show whether the boot unit is enabled
@@ -143,8 +217,16 @@ vpn_status() {
   echo "Public IP:"
   if command -v curl >/dev/null 2>&1; then
     printf "  "
-    curl -s https://ifconfig.me || echo "  (curl failed)"
+    curl -4 -s -m 10 https://ifconfig.me || echo "(curl failed)"
     echo
+    local v6
+    if v6=$(curl -6 -s -m 5 https://ifconfig.me) && [[ -n "$v6" ]]; then
+      echo "  $v6"
+      ip link show "$VPN_DEV" >/dev/null 2>&1 \
+        && echo "  WARNING: IPv6 is bypassing the VPN and exposes your real location." >&2
+    else
+      echo "  IPv6: not reachable"
+    fi
   else
     echo "  curl not installed"
   fi
@@ -184,6 +266,10 @@ vpn_on() {
 
   $SUDO mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || true
   rotate_log
+  # Let the kill switch (if on) through to the server we are about to use.
+  if [[ -e "$KS_MARK" ]]; then
+    killswitch_on || return 1
+  fi
   # --daemon: openvpn forks, drops the terminal, and the foreground sudo
   # returns as soon as the config parses. Startup errors (bad config, missing
   # auth file) surface here as a non-zero exit; connect problems show up in
@@ -191,6 +277,7 @@ vpn_on() {
   if ! $SUDO openvpn \
     --config "$DEFAULT_CONF" \
     --auth-user-pass "$AUTH_FILE" \
+    "${LEAK_OPTS[@]}" \
     --log-append "$LOG_FILE" \
     --writepid "$PIDFILE" \
     --daemon; then
@@ -207,7 +294,7 @@ vpn_on() {
   # the daemon runs as root, so `kill -0` would fail with EPERM while alive.
   local waited=0 openvpn_pid=""
   while (( waited < CONNECT_TIMEOUT )); do
-    if ip link show tun0 >/dev/null 2>&1; then
+    if tunnel_carries_traffic; then
       break
     fi
     [[ -z "$openvpn_pid" ]] && openvpn_pid=$(cat "$PIDFILE" 2>/dev/null)
@@ -218,7 +305,14 @@ vpn_on() {
     (( waited++ ))
   done
 
-  if ip link show tun0 >/dev/null 2>&1; then
+  if tunnel_carries_traffic; then
+    sleep 0.5   # let openvpn finish adding its routes
+    apply_dns
+    if ! tunnel_carries_traffic; then
+      echo "ERROR: the tunnel is up but traffic is not going through it. Disconnecting." >&2
+      vpn_off
+      return 1
+    fi
     echo "Connected after ${waited}s."
     vpn_status
     nudge_waybar
@@ -226,7 +320,7 @@ vpn_on() {
   fi
 
   if [[ -n "$openvpn_pid" && -d "/proc/$openvpn_pid" ]] || pgrep -x openvpn >/dev/null 2>&1; then
-    echo "ERROR: no tun0 after ${CONNECT_TIMEOUT}s - server unreachable (retired?). Stopping openvpn." >&2
+    echo "ERROR: no working tunnel after ${CONNECT_TIMEOUT}s - server unreachable (retired?). Stopping openvpn." >&2
     [[ -n "$openvpn_pid" ]] && { $SUDO kill "$openvpn_pid" 2>/dev/null || true; }
     $SUDO pkill openvpn 2>/dev/null || true
   else
@@ -257,9 +351,21 @@ vpn_up() {
   $SUDO pkill openvpn 2>/dev/null || true
   $SUDO rm -f "$PIDFILE" 2>/dev/null || true
 
+  if [[ -e "$KS_MARK" ]]; then
+    killswitch_on || exit 1
+  fi
+  # exec replaces this shell, so DNS is set by a helper once the tunnel is up.
+  (
+    for (( i = 0; i < CONNECT_TIMEOUT; i++ )); do
+      tunnel_carries_traffic && { sleep 0.5; apply_dns; break; }
+      sleep 1
+    done
+  ) &
+
   exec $SUDO openvpn \
     --config "$DEFAULT_CONF" \
-    --auth-user-pass "$AUTH_FILE"
+    --auth-user-pass "$AUTH_FILE" \
+    "${LEAK_OPTS[@]}"
 }
 
 vpn_off() {
@@ -299,7 +405,7 @@ vpn_random() {
       exit 1
     fi
     echo "No live server found in $RANDOM_TRIES picks. The config pool looks stale;" >&2
-    echo "run 'vpnctl stale' to list dead configs, or download a fresh set." >&2
+    echo "run 'vpnctl stale' to list dead configs, or 'vpnctl update' to download a fresh set." >&2
     exit 1
   fi
   echo "Randomly selected server: $cfg"
@@ -317,10 +423,129 @@ vpn_stale() {
   local total
   total=$(ls "$OVPN_DIR"/*.ovpn 2>/dev/null | wc -l)
   echo "Checking DNS for $total configs in $OVPN_DIR ..." >&2
+  export KS_MARK VPN_DEV
   export -f cfg_host host_resolves
   ls "$OVPN_DIR"/*.ovpn 2>/dev/null \
     | xargs -P 32 -I{} bash -c 'host_resolves "$(cfg_host "$1")" || basename "$1"' _ {} \
     | sort
+}
+
+vpn_update() {
+  # Replace the config pool with NordVPN's current one. Their zip cannot be
+  # used as is: it still ships servers they have retired, and Dedicated IP
+  # servers, which answer AUTH_FAILED without that add-on. Neither is marked,
+  # so filter against the public server API. Everything is built in a temp dir
+  # beside the pool and only swapped in once it looks sane; the previous set
+  # stays in <dir>.vpnctl-prev.
+  if [[ $EUID -eq 0 ]]; then
+    echo "Run 'vpnctl update' as your normal user, not root." >&2
+    return 1
+  fi
+  local dep
+  for dep in curl python3; do
+    command -v "$dep" >/dev/null 2>&1 || { echo "$dep not installed" >&2; return 1; }
+  done
+
+  case "$(basename "$OVPN_DIR")" in
+    ovpn_udp|ovpn_tcp) ;;
+    *) echo "OVPN_DIR must end in ovpn_udp or ovpn_tcp for 'vpnctl update' (is: $OVPN_DIR)." >&2; return 1 ;;
+  esac
+
+  local base tmp zip_pid api_ok=1 zip_ok=1
+  base=$(dirname "$OVPN_DIR")
+  mkdir -p "$base" || return 1
+  tmp=$(mktemp -d "$base/.vpnctl-update.XXXXXX") || return 1
+  # shellcheck disable=SC2064  # expand now: tmp is local
+  trap "rm -rf -- '$tmp'" EXIT
+
+  echo "Downloading server list and configs from NordVPN (~65 MB)..."
+  curl -fsSL --retry 2 --connect-timeout 15 --max-time 600 -o "$tmp/ovpn.zip" "$UPDATE_ZIP_URL" &
+  zip_pid=$!
+  curl -fgsSL --retry 2 --connect-timeout 15 --max-time 300 -o "$tmp/servers.json" "$UPDATE_API_URL" || api_ok=0
+  wait "$zip_pid" || zip_ok=0
+  if (( ! api_ok || ! zip_ok )); then
+    echo "ERROR: download failed. Your existing configs are unchanged." >&2
+    return 1
+  fi
+
+  if ! python3 -I - "$tmp" "$UPDATE_MIN_SERVERS" <<'PY'
+import json, os, re, sys, zipfile
+from collections import Counter
+
+tmp, minimum = sys.argv[1], int(sys.argv[2])
+# openvpn runs these configs as root: refuse any that could run a program,
+# load code or write files.
+UNSAFE = {"up", "down", "script-security", "plugin", "route-up", "route-pre-down",
+          "ipchange", "tls-verify", "auth-user-pass-verify", "client-connect",
+          "client-disconnect", "learn-address", "tls-crypt-v2-verify", "dns-updown",
+          "config", "cd", "chroot", "iproute", "log", "log-append", "status",
+          "writepid", "management", "setenv", "tmp-dir", "providers", "engine",
+          "pkcs11-providers", "client-crresponse"}
+NAME = re.compile(r"ovpn_(udp|tcp)/([a-z0-9-]+\.nordvpn\.com)\.\1(?:_[0-9.]+)?\.ovpn")
+try:
+    with open(f"{tmp}/servers.json") as fh:
+        api = {s["hostname"]: s for s in json.load(fh)}
+    kept, skipped = Counter(), {"retired or offline": set(), "Dedicated IP": set(), "unsafe config": set()}
+    hosts = set()
+    for proto in ("udp", "tcp"):
+        os.mkdir(f"{tmp}/ovpn_{proto}")
+    with zipfile.ZipFile(f"{tmp}/ovpn.zip") as z:
+        for info in z.infolist():
+            m = NAME.fullmatch(info.filename)
+            if not m:
+                continue
+            proto, host = m.groups()
+            server = api.get(host)
+            if not server or server["status"] != "online":
+                skipped["retired or offline"].add(host)
+                continue
+            if any(g["title"] == "Dedicated IP" for g in server["groups"]):
+                skipped["Dedicated IP"].add(host)
+                continue
+            data = z.read(info)
+            text = re.sub(r"<([\w-]+)>.*?</\1>", "", data.decode(), flags=re.S)
+            if any(l.split()[0].lstrip("-") in UNSAFE for l in text.splitlines() if l.strip()):
+                skipped["unsafe config"].add(host)
+                continue
+            with open(f"{tmp}/{info.filename}", "wb") as out:
+                out.write(data)
+            kept[proto] += 1
+            hosts.add(host)
+except Exception as e:
+    sys.exit(f"ERROR: could not process the download: {e!r}")
+if len(hosts) < minimum or not kept["udp"] or not kept["tcp"]:
+    sys.exit(f"ERROR: only {len(hosts)} usable servers found (expected {minimum}+); NordVPN may have changed its format.")
+print(f"Usable servers: {len(hosts)} ({kept['udp']} UDP and {kept['tcp']} TCP configs)")
+for why, names in skipped.items():
+    if names:
+        print(f"  skipped {len(names)}: {why}")
+PY
+  then
+    echo "Your existing configs are unchanged." >&2
+    return 1
+  fi
+
+  local d
+  for d in ovpn_udp ovpn_tcp; do
+    if [[ -d "$base/$d" ]]; then
+      # Anything that is not a NordVPN config (another provider's) is kept.
+      find "$base/$d" -mindepth 1 -maxdepth 1 ! -name '*.nordvpn.com.*.ovpn' \
+        -exec cp -a -t "$tmp/$d" {} + || return 1
+      rm -rf -- "$base/$d.vpnctl-prev"
+      mv -T -- "$base/$d" "$base/$d.vpnctl-prev" || return 1
+    fi
+    if ! mv -T -- "$tmp/$d" "$base/$d"; then
+      echo "ERROR: could not install $base/$d; restoring the previous set." >&2
+      [[ -d "$base/$d.vpnctl-prev" ]] && mv -T -- "$base/$d.vpnctl-prev" "$base/$d"
+      return 1
+    fi
+  done
+  echo "Updated $base (previous set: ovpn_udp.vpnctl-prev, ovpn_tcp.vpnctl-prev)"
+
+  if [[ -L "$DEFAULT_CONF" && ! -e "$DEFAULT_CONF" ]]; then
+    echo "NOTE: your default server ($(basename "$(readlink "$DEFAULT_CONF")")) is no longer available." >&2
+    echo "      Choose another with 'vpnctl pick' or 'vpnctl use <file>'." >&2
+  fi
 }
 
 vpn_use() {
@@ -362,71 +587,115 @@ vpn_locs() {
 }
 
 # --- KILLSWITCH (IPv4 + IPv6) ---------------------------------------------
+#
+# nftables where available (Raspberry Pi kernels no longer ship ip_tables),
+# else iptables. Either way success is only reported once the rules are loaded.
+
+ks_nft_usable() {
+  command -v nft >/dev/null 2>&1 && $SUDO nft list tables >/dev/null 2>&1
+}
+
+# Accept rules for the server(s) in the current config, so openvpn itself can
+# connect and reconnect while everything else is blocked. 
+ks_endpoint_rules() {
+  awk '
+    $1=="proto"  { proto = ($2 ~ /^tcp/) ? "tcp" : "udp" }
+    $1=="remote" && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $3 ~ /^[0-9]+$/ { r[++n] = $2 " " $3 }
+    END { for (i = 1; i <= n; i++) { split(r[i], a, " ")
+          printf "    meta skuid 0 ip daddr %s %s dport %s accept\n", a[1], (proto ? proto : "udp"), a[2] } }
+  ' "$DEFAULT_CONF" 2>/dev/null
+}
+
+ks_nft_ruleset() {
+  # add+delete first makes the reload atomic: never a moment without rules.
+  cat <<NFT
+add table inet $KS_TABLE
+delete table inet $KS_TABLE
+table inet $KS_TABLE {
+  chain output {
+    type filter hook output priority 0; policy drop;
+    oifname "lo" accept
+    oifname "$VPN_DEV" accept
+$(ks_endpoint_rules)
+    udp sport 68 udp dport 67 accept
+    udp sport 546 udp dport 547 accept
+    icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept
+    meta l4proto { tcp, udp } th dport { 53, 853 } reject with icmpx type admin-prohibited
+    ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 224.0.0.0/4, 255.255.255.255 } accept
+    ip6 daddr { fe80::/10, ff00::/8 } accept
+    reject with icmpx type admin-prohibited
+  }
+}
+NFT
+}
+
+ks_iptables_on() {
+  local ipt
+  for ipt in iptables ip6tables; do
+    command -v "$ipt" >/dev/null 2>&1 || return 1
+    $SUDO "$ipt" -C OUTPUT ! -o "$VPN_DEV" -m conntrack --ctstate NEW -j REJECT 2>/dev/null && continue
+    $SUDO "$ipt" -I OUTPUT ! -o "$VPN_DEV" -m conntrack --ctstate NEW -j REJECT || return 1
+    $SUDO "$ipt" -I OUTPUT -o lo -j ACCEPT || return 1
+  done
+}
+
+ks_iptables_off() {
+  local ipt
+  for ipt in iptables ip6tables; do
+    command -v "$ipt" >/dev/null 2>&1 || continue
+    $SUDO "$ipt" -D OUTPUT ! -o "$VPN_DEV" -m conntrack --ctstate NEW -j REJECT 2>/dev/null \
+      && $SUDO "$ipt" -D OUTPUT -o lo -j ACCEPT 2>/dev/null
+  done
+  return 0
+}
+
+ks_loaded() {
+  $SUDO nft list table inet "$KS_TABLE" >/dev/null 2>&1 && return 0
+  $SUDO iptables -C OUTPUT ! -o "$VPN_DEV" -m conntrack --ctstate NEW -j REJECT >/dev/null 2>&1
+}
 
 killswitch_on() {
-    local dev="${VPN_DEV:-tun0}"
-
-    echo "Enabling killswitch: blocking NEW outbound traffic not via ${dev}..."
-
-    # IPv4 rules
-    $SUDO iptables -I OUTPUT -o "${dev}" -m conntrack --ctstate NEW -j ACCEPT
-    $SUDO iptables -I OUTPUT ! -o "${dev}" -m conntrack --ctstate NEW -j REJECT
-
-    # IPv6 rules (best-effort; harmless if IPv6 is disabled)
-    if command -v ip6tables >/dev/null 2>&1; then
-        $SUDO ip6tables -I OUTPUT -o "${dev}" -m conntrack --ctstate NEW -j ACCEPT || true
-        $SUDO ip6tables -I OUTPUT ! -o "${dev}" -m conntrack --ctstate NEW -j REJECT || true
-    fi
-
-    $SUDO touch "$KS_MARK" 2>/dev/null || true
-    echo "Killswitch enabled."
+  echo "Enabling killswitch: blocking internet traffic not via ${VPN_DEV}..."
+  local ok=1
+  if ks_nft_usable; then
+    ks_nft_ruleset | $SUDO nft -f - || ok=0
+  else
+    ks_iptables_on || ok=0
+  fi
+  if (( ! ok )) || ! ks_loaded; then
+    echo "ERROR: the killswitch could NOT be enabled. Traffic is not protected." >&2
+    ks_loaded || $SUDO rm -f "$KS_MARK"
     nudge_waybar
+    return 1
+  fi
+  $SUDO touch "$KS_MARK"
+  echo "Killswitch enabled."
+  nudge_waybar
 }
 
 killswitch_off() {
-    local dev="${VPN_DEV:-tun0}"
-
-    echo "Disabling killswitch (removing rules)..."
-
-    # IPv4
-    $SUDO iptables -D OUTPUT ! -o "${dev}" -m conntrack --ctstate NEW -j REJECT 2>/dev/null || true
-    $SUDO iptables -D OUTPUT -o "${dev}" -m conntrack --ctstate NEW -j ACCEPT 2>/dev/null || true
-
-    # IPv6
-    if command -v ip6tables >/dev/null 2>&1; then
-        $SUDO ip6tables -D OUTPUT ! -o "${dev}" -m conntrack --ctstate NEW -j REJECT 2>/dev/null || true
-        $SUDO ip6tables -D OUTPUT -o "${dev}" -m conntrack --ctstate NEW -j ACCEPT 2>/dev/null || true
-    fi
-
-    $SUDO rm -f "$KS_MARK" 2>/dev/null || true
-    echo "Killswitch disabled."
-    nudge_waybar
+  echo "Disabling killswitch (removing rules)..."
+  $SUDO nft delete table inet "$KS_TABLE" 2>/dev/null
+  ks_iptables_off
+  if ks_loaded; then
+    echo "ERROR: killswitch rules are still loaded." >&2
+    return 1
+  fi
+  $SUDO rm -f "$KS_MARK"
+  echo "Killswitch disabled."
+  nudge_waybar
 }
 
 killswitch_status() {
-    local dev="${VPN_DEV:-tun0}"
-    local v4 v6
-
-    v4=$($SUDO iptables -S OUTPUT 2>/dev/null | grep -F "! -o ${dev}" | grep -F " -j REJECT" || true)
-    if command -v ip6tables >/dev/null 2>&1; then
-        v6=$($SUDO ip6tables -S OUTPUT 2>/dev/null | grep -F "! -o ${dev}" | grep -F " -j REJECT" || true)
-    fi
-
-    # Re-sync the marker with reality in case rules were changed by hand
-    if [[ -n "$v4" || -n "$v6" ]]; then
-        $SUDO touch "$KS_MARK" 2>/dev/null || true
-    else
-        $SUDO rm -f "$KS_MARK" 2>/dev/null || true
-    fi
-    nudge_waybar
-
-    if [[ -n "$v4" || -n "$v6" ]]; then
-        echo "Killswitch: ENABLED"
-        [[ -n "$v4" ]] && echo "  IPv4 rule: $v4"
-        [[ -n "$v6" ]] && echo "  IPv6 rule: $v6"
-    else
-        echo "Killswitch: DISABLED"
-    fi
+  # Also re-syncs the marker in case the rules were changed by hand.
+  if ks_loaded; then
+    $SUDO touch "$KS_MARK"
+    echo "Killswitch: ENABLED"
+  else
+    $SUDO rm -f "$KS_MARK"
+    echo "Killswitch: DISABLED"
+  fi
+  nudge_waybar
 }
 
 # --- AUTOSTART AT BOOT -----------------------------------------------------
@@ -588,9 +857,6 @@ autostart_stat() {
 
 # --- SETUP -----------------------------------------------------------------
 
-# NordVPN publishes one zip holding every server's .ovpn (ovpn_udp/ + ovpn_tcp/).
-NORD_OVPN_URL="https://downloads.nordcdn.com/configs/archives/servers/ovpn.zip"
-
 # ask_yn PROMPT DEFAULT(y|n)
 ask_yn() {
   local prompt="$1" default="${2:-n}" hint='[y/N]' reply
@@ -626,31 +892,10 @@ random_live_cfg() {
   return 1
 }
 
-# Fetch NordVPN's bundle and drop the UDP configs into OVPN_DIR. Existing
-# files with the same name are overwritten (newer bundle wins); configs the
-# provider has since retired are left in place - `vpnctl stale` finds those.
+# Same filtered download as `vpnctl update`: the raw bundle also contains retired
+# and Dedicated IP servers that never connect.
 setup_download_configs() {
-  if ! command -v curl >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
-    echo "  curl and unzip are needed to fetch the bundle. Install them, or copy" >&2
-    echo "  your provider's .ovpn files into $OVPN_DIR by hand." >&2
-    return 1
-  fi
-  local tmp
-  tmp=$(mktemp -d) || return 1
-  echo "  Downloading $NORD_OVPN_URL ..."
-  if ! curl -fL --progress-bar -o "$tmp/ovpn.zip" "$NORD_OVPN_URL"; then
-    echo "  Download failed." >&2
-    rm -rf "$tmp"
-    return 1
-  fi
-  echo "  Extracting UDP configs ..."
-  if ! unzip -q "$tmp/ovpn.zip" 'ovpn_udp/*' -d "$tmp"; then
-    echo "  unzip failed (bundle layout changed?)." >&2
-    rm -rf "$tmp"
-    return 1
-  fi
-  find "$tmp/ovpn_udp" -maxdepth 1 -name '*.ovpn' -exec mv -f -t "$OVPN_DIR" {} +
-  rm -rf "$tmp"
+  vpn_update || return 1
   echo "  $(ovpn_count) configs now in $OVPN_DIR"
 }
 
@@ -897,6 +1142,7 @@ case "$cmd" in
   list)       vpn_list "$@" ;;
   random)     vpn_random ;;
   stale)      vpn_stale ;;
+  update)     vpn_update ;;
   use)        vpn_use "$@" ;;
   setup)      vpn_setup ;;
   pick)       vpn_pick ;;
