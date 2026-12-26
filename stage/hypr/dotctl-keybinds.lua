@@ -8,6 +8,13 @@
 -- existing setup.
 -- -----------------------------------------------------------------------------
 
+-- --- App launcher warm-up ----------------------------------------------------
+-- Refresh the launcher's app/icon cache in the background at login so the
+-- first click opens straight away.
+hl.on("hyprland.start", function()
+  hl.exec_cmd("dotctl launcher --prewarm")
+end)
+
 -- --- Keybindings cheatsheet --------------------------------------------------
 hl.bind("ALT + B", hl.dsp.exec_cmd("keybinds"))                                -- bindings
 

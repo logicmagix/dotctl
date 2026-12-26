@@ -3,15 +3,17 @@ set -euo pipefail
 
 INCLUDE_TERMINAL=false
 FORCE_REBUILD=false
+PREWARM=false
 for arg in "$@"; do
   case "$arg" in
     --rebuild) FORCE_REBUILD=true ;;
+    --prewarm) PREWARM=true ;;
     --include-terminal) INCLUDE_TERMINAL=true ;;
   esac
 done
 
 # Toggle off if wofi is already up
-if pgrep -x wofi >/dev/null; then
+if ! $PREWARM && pgrep -x wofi >/dev/null; then
   pkill -x wofi
   exit 0
 fi
@@ -25,11 +27,24 @@ APP_DIRS=(
 )
 
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/wofi"
-# v2 cache adds a resolved icon path column; renamed to invalidate v1 caches.
-CACHE_FILE="$CACHE_DIR/gui_apps_v2.tsv"
+# v3 points the icon column at pre-shrunk thumbnails; renamed to invalidate
+# older caches.
+CACHE_FILE="$CACHE_DIR/gui_apps_v3.tsv"
+THUMB_DIR="$CACHE_DIR/thumbs"
+# Left behind when the icon index named files that no longer exist, so the
+# next --prewarm rescans the icons in the background.
+ICONS_STALE="$CACHE_DIR/.icons_stale"
 ICON_CACHE_FILE="$CACHE_DIR/icon_index.tsv"
 STAMP_FILE="$CACHE_DIR/.stamp"
 mkdir -p "$CACHE_DIR"
+
+# One launcher at a time: a second click while the first is still starting
+# (or rebuilding) must not open a second menu. fd 9 is closed for launched
+# apps so they don't hold the lock for as long as they run.
+if ! $PREWARM && command -v flock >/dev/null 2>&1; then
+  exec 9>"$CACHE_DIR/.menu.lock"
+  flock -n 9 || exit 0
+fi
 
 # Icon-name -> "score|path" index. Persisted to $ICON_CACHE_FILE so the
 # expensive find across icon roots only runs on --rebuild (or first run).
@@ -225,10 +240,55 @@ parse_desktop() {
   ' "$file"
 }
 
+# wofi opens its window first and then decodes every icon, so full-size PNGs
+# and SVGs visibly pop in late. Shrink each icon once, here, and point the
+# cache at the result (64px = wofi's image_size of 32 on a 2x display).
+# Reads and rewrites the app list in $1. Rows whose icon file is gone lose the
+# icon, because wofi drops the label too when an image fails to load.
+# Returns 1 if any icon file was missing.
+make_thumbs() {
+  local list="$1" cat name exec term icon thumb missing=0
+  local -A queued=()
+  local -a jobs=()
+  mkdir -p "$THUMB_DIR"
+  $FORCE_REBUILD && rm -f "$THUMB_DIR"/*.png
+
+  if command -v gdk-pixbuf-thumbnailer >/dev/null 2>&1; then
+    while IFS=$'\x1f' read -r cat name exec term icon; do
+      [[ -n "$icon" && -f "$icon" && -z "${queued[$icon]:-}" ]] || continue
+      queued[$icon]=1
+      thumb="${icon//\//%}.png"
+      (( ${#thumb} <= 200 )) || continue
+      [[ "$THUMB_DIR/$thumb" -nt "$icon" ]] || jobs+=("$icon" "$THUMB_DIR/$thumb")
+    done < <(tr '\t' '\037' < "$list")
+    if (( ${#jobs[@]} )); then
+      printf '%s\0' "${jobs[@]}" |
+        xargs -0 -n 2 -P 4 gdk-pixbuf-thumbnailer -s 64 >/dev/null 2>&1 || true
+    fi
+  fi
+
+  while IFS=$'\x1f' read -r cat name exec term icon; do
+    if [[ -n "$icon" ]]; then
+      thumb="$THUMB_DIR/${icon//\//%}.png"
+      if [[ ! -f "$icon" ]]; then
+        icon=""; missing=1
+      elif [[ -s "$thumb" ]]; then
+        icon="$thumb"
+      fi
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\n' "$cat" "$name" "$exec" "$term" "$icon"
+  done < <(tr '\t' '\037' < "$list") > "$list.thumbs"
+  mv "$list.thumbs" "$list"
+  return $missing
+}
+
 declare -A SEEN_DESKTOP
 
+# Everything is assembled in $work and moved into place at the end, so
+# $CACHE_FILE is always either the previous complete list or the new one.
 build_cache() {
-    : > "$CACHE_FILE"
+  local work="${CACHE_FILE}.work"
+  : > "$work"
   unset SEEN_DESKTOP
   declare -A SEEN_DESKTOP
 
@@ -247,7 +307,7 @@ build_cache() {
 
       line="$(parse_desktop "$f" || true)"
       [[ -n "$line" ]] || continue
-      printf '%s\n' "$line" >> "$CACHE_FILE"
+      printf '%s\n' "$line" >> "$work"
       # -L follows symlinks: flatpak exports its *.desktop files as symlinks
       # into ../../app/..., which a bare `-type f` would skip.
     done < <(find -L "$d" -type f -name '*.desktop' -print0 2>/dev/null)
@@ -260,7 +320,7 @@ build_cache() {
   awk -F'\t' 'BEGIN{OFS="\x1f"}
     function strip_codes(s){ gsub(/%[fFuUdDnNickvm]/,"",s); return s }
     { print $1, $2, strip_codes($3), $4, $5, $6, $7, $8 }
-  ' "$CACHE_FILE" | while IFS=$'\x1f' read -r cats name exec term tryexec onlyshowin notshowin icon; do
+  ' "$work" | while IFS=$'\x1f' read -r cats name exec term tryexec onlyshowin notshowin icon; do
     # Skip if TryExec binary is not installed
     if [[ -n "$tryexec" ]]; then
       cmd="${tryexec%% *}"
@@ -281,9 +341,15 @@ build_cache() {
     norm="$(normalize_category "$cats")"
     icon_path="$(resolve_icon "$icon")"
     printf '%s\t%s\t%s\t%s\t%s\n' "$norm" "$name" "$exec" "$term" "$icon_path"
-  done | sort -f -k1,1 -k2,2 > "${CACHE_FILE}.tmp"
+  done | sort -f -k1,1 -k2,2 > "${work}.sorted"
 
-    mv "${CACHE_FILE}.tmp" "$CACHE_FILE"
+  if make_thumbs "${work}.sorted"; then
+    rm -f "$ICONS_STALE"
+  else
+    : > "$ICONS_STALE"
+  fi
+  mv "${work}.sorted" "$CACHE_FILE"
+  rm -f "$work"
 
   date +%s > "$STAMP_FILE"
 }
@@ -330,8 +396,31 @@ launch_exec() {
   fi
 }
 
-# Rebuild cache if needed
-needs_rebuild && build_cache
+# Rebuild cache if needed. Locked so a click during the login prewarm waits
+# for that rebuild instead of starting its own.
+refresh_cache() {
+  if command -v flock >/dev/null 2>&1; then
+    exec 8>"$CACHE_DIR/.build.lock"
+    flock 8
+  fi
+  if needs_rebuild; then build_cache; fi
+  if $PREWARM && [[ -e "$ICONS_STALE" ]]; then
+    FORCE_REBUILD=true
+    build_cache
+  fi
+  exec 8>&-
+}
+refresh_cache
+
+# --prewarm (run at login): the cache is fresh now; read what the first click
+# will need so it comes from memory instead of disk, and stop there.
+if $PREWARM; then
+  { cat "$CACHE_FILE" "$THUMB_DIR"/*.png
+    wofi_bin="$(command -v wofi)" && cat "$wofi_bin" &&
+      ldd "$wofi_bin" | awk '$3 ~ /^\// {print $3}' | xargs -r cat
+  } >/dev/null 2>&1 || true
+  exit 0
+fi
 
 # Build menu (single pass)
 RUNTIME_MAP="$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/wofi-map.XXXXXX")"
@@ -389,6 +478,10 @@ while :; do
 
 )" || exit 0
 
+# A second click closes the menu with pkill, and wofi then exits 0 with no
+# selection. Stop here, or the loop below would open it again.
+[[ -n "$selection" ]] || exit 0
+
 # dmenu-parse_action=true makes wofi strip image escapes from the returned
 # line (so app rows come back as bare labels), but it does NOT strip pango
 # markup - headers still include their <b><span> tags, so sed them off here.
@@ -400,6 +493,6 @@ fi
   exec_part="$(awk -F'\t' -v sel="$selection" 'tolower($1)==tolower(sel){print $2; exit}' "$RUNTIME_MAP")"
   term_flag="$(awk -F'\t' -v sel="$selection" 'tolower($1)==tolower(sel){print $3; exit}' "$RUNTIME_MAP")"
   [[ -z "${exec_part// }" ]] && continue
-  launch_exec "$exec_part" "${term_flag:-false}"
+  launch_exec "$exec_part" "${term_flag:-false}" 9>&-
   exit 0
 done

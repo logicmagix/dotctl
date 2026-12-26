@@ -159,7 +159,7 @@ and auto-apply on save. Uses
 when available; falls back to 1-second mtime polling otherwise. Ctrl-C to
 stop.
 .TP
-.BI "launcher [--rebuild] [--include-terminal]"
+.BI "launcher [--rebuild] [--include-terminal] [--prewarm]"
 Open the wofi app launcher (the waybar
 .B custom/launcher
 on-click target); a second invocation while wofi is up closes it. Apps are
@@ -169,6 +169,9 @@ the cache refreshes automatically when .desktop files change.
 also forces the icon index to be rescanned.
 .B --include-terminal
 lists Terminal=true apps, which are hidden by default.
+.B --prewarm
+refreshes the cache without opening the menu; the hypr keybind snippets run it
+at login so the first click is fast.
 The menu shrinks to fit the focused monitor; set
 .B LAUNCHER_WIDTH
 /

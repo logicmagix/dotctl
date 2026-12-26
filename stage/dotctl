@@ -2470,14 +2470,17 @@ cmd_launcher() {
   case "${1:-}" in
     -h|--help|help)
       cat <<'EOF'
-dotctl launcher [--rebuild] [--include-terminal]
+dotctl launcher [--rebuild] [--include-terminal] [--prewarm]
 
 Open the wofi app launcher (the waybar custom/launcher on-click target).
 Running it again while wofi is up closes it instead.
 
   --rebuild            Force the app cache AND icon index to rebuild now.
                        Normally the app cache refreshes itself when .desktop
-                       files change; the icon index only rescans on --rebuild.
+                       files change; the icon index only rescans on --rebuild
+                       (or on --prewarm, when it names icons that are gone).
+  --prewarm            Refresh the cache in the background without opening the
+                       menu. The hypr keybind snippets run this at login.
   --include-terminal   Also list Terminal=true apps (hidden by default).
 EOF
       return 0;;
