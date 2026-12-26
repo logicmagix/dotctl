@@ -70,8 +70,9 @@ This script will:
      backups)
   6. Install bundled Nerd Fonts (MesloLGS NF, Phoenix) to ~/.local/share/fonts/
   7. Copy ${BOLD}~/.config/dotctl/cycle/${RST} (wallpaper cycle scripts + template)
-  8. Copy ${BOLD}~/.config/hypr/${RST}{dotctl-keybinds.conf, dotctl-colors.conf} snippets
-     (you wire them yourself with one-line source= directives)
+  8. Copy ${BOLD}~/.config/hypr/${RST}{dotctl-keybinds, dotctl-colors} snippets
+     in your hyprland config's format, .conf or .lua (you wire them yourself
+     with one-line source= / dofile() directives)
   9. Copy the man page to $SYS_MAN/dotctl.1.gz
  10. Copy wallpapers to ~/Pictures/dotctl/wallpapers/ (~61 MB, required for
      dotctl configure to find at least one theme)
@@ -604,28 +605,71 @@ ok "$DATA_HOME/dotctl/dotctl-colors.conf.tmpl (legacy/hyprlang)"
 install -Dm644 "$STAGE/hypr/dotctl-colors.lua.tmpl" "$DATA_HOME/dotctl/dotctl-colors.lua.tmpl"
 ok "$DATA_HOME/dotctl/dotctl-colors.lua.tmpl (lua v0.55+)"
 
-# Hypr snippets (keybinds + color stub). The color stub is a neutral-grey
-# placeholder so hyprland's `source = ~/.config/hypr/dotctl-colors.conf`
-# directive resolves immediately - `dotctl apply` overwrites it with real
-# palette-driven values on first run.
+# Hyprland config format, as the snippet extension: `conf` or `lua`. Uses the
+# format saved by `dotctl configure` (an unset key means legacy, same as dotctl).
+# Before the wizard has run, go by what hyprland itself loads: hyprland.lua wins
+# when present. Parse key=val directly rather than sourcing - same as
+# stage/modules/keybinds.
+hypr_snippet_ext() {
+  local key val
+  if [[ -f "$CONFIG_HOME/dotctl/config" ]]; then
+    while IFS='=' read -r key val; do
+      [[ "$key" == "HYPR_CONFIG" && "${val//\'/}" == "lua" ]] && { echo lua; return 0; }
+    done < "$CONFIG_HOME/dotctl/config"
+    echo conf
+  elif [[ -f "$CONFIG_HOME/hypr/hyprland.lua" ]]; then
+    echo lua
+  else
+    echo conf
+  fi
+}
+
+# Hypr snippets (keybinds + color stub), only in the format in use. If the
+# wizard later picks the other format, `dotctl apply` adds that one's files.
+# The color stub is a neutral-grey placeholder so the source= / dofile() line
+# resolves immediately - `dotctl apply` overwrites it with real palette-driven
+# values on first run.
 if [[ -d "$CONFIG_HOME/hypr" ]]; then
-  info "Installing hypr snippets to $CONFIG_HOME/hypr/…"
-  # Install both keybind formats - user sources the appropriate one. Back up
-  # an existing dotctl-keybinds.conf only on FIRST install (same rule as
+  hypr_ext="$(hypr_snippet_ext)"
+  hypr_keybinds="$CONFIG_HOME/hypr/dotctl-keybinds.$hypr_ext"
+  hypr_colors="$CONFIG_HOME/hypr/dotctl-colors.$hypr_ext"
+  info "Installing hypr snippets (.$hypr_ext) to $CONFIG_HOME/hypr/…"
+  # Back up an existing keybinds snippet only on FIRST install (same rule as
   # copy_config): on reinstall dotctl owns the file, and a fresh .bak per
   # reinstall just piles up.
-  if (( IS_REINSTALL == 0 )) && [[ -e "$CONFIG_HOME/hypr/dotctl-keybinds.conf" ]]; then
-    kb_backup="$CONFIG_HOME/hypr/dotctl-keybinds.conf.bak-${BACKUP_TS}"
-    mv "$CONFIG_HOME/hypr/dotctl-keybinds.conf" "$kb_backup"
-    ok "backed up existing dotctl-keybinds.conf → $kb_backup"
+  if (( IS_REINSTALL == 0 )) && [[ -e "$hypr_keybinds" ]]; then
+    kb_backup="$hypr_keybinds.bak-${BACKUP_TS}"
+    mv "$hypr_keybinds" "$kb_backup"
+    ok "backed up existing dotctl-keybinds.$hypr_ext → $kb_backup"
   fi
-  cp -a "$STAGE/hypr/dotctl-keybinds.conf" "$CONFIG_HOME/hypr/dotctl-keybinds.conf"
-  ok "$CONFIG_HOME/hypr/dotctl-keybinds.conf (legacy/hyprlang)"
-  cp -a "$STAGE/hypr/dotctl-keybinds.lua" "$CONFIG_HOME/hypr/dotctl-keybinds.lua"
-  ok "$CONFIG_HOME/hypr/dotctl-keybinds.lua (lua v0.55+)"
+  cp -a "$STAGE/hypr/dotctl-keybinds.$hypr_ext" "$hypr_keybinds"
+  ok "$hypr_keybinds"
 
-  if [[ ! -f "$CONFIG_HOME/hypr/dotctl-colors.conf" ]]; then
-    cat > "$CONFIG_HOME/hypr/dotctl-colors.conf" <<'STUB'
+  if [[ -f "$hypr_colors" ]]; then
+    skip "$hypr_colors already exists"
+  elif [[ "$hypr_ext" == "lua" ]]; then
+    cat > "$hypr_colors" <<'STUB'
+-- dotctl - placeholder hyprland color file (neutral grays)
+-- This file is overwritten by `dotctl apply` with palette-driven colors.
+-- Kept as a stub so hyprland's dofile() directive always resolves.
+
+hl.config({
+    general = {
+        col = {
+            active_border   = { colors = {"rgba(888888ee)", "rgba(aaaaaaee)"}, angle = 45 },
+            inactive_border = "rgba(333333aa)",
+        },
+    },
+    decoration = {
+        shadow = {
+            color = "rgba(000000cc)",
+        },
+    },
+})
+STUB
+    ok "$hypr_colors (bootstrap stub)"
+  else
+    cat > "$hypr_colors" <<'STUB'
 # dotctl - placeholder hyprland color file (neutral grays)
 # This file is overwritten by `dotctl apply` with palette-driven colors.
 # Kept as a stub so hyprland's `source = ` directive always resolves.
@@ -641,9 +685,7 @@ decoration {
     }
 }
 STUB
-    ok "$CONFIG_HOME/hypr/dotctl-colors.conf (bootstrap stub)"
-  else
-    skip "$CONFIG_HOME/hypr/dotctl-colors.conf already exists"
+    ok "$hypr_colors (bootstrap stub)"
   fi
 else
   warn "$CONFIG_HOME/hypr/ doesn't exist - skipping keybind + color snippets"

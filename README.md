@@ -52,8 +52,8 @@ the file after a hand edit; `dotctl watch` auto-applies on save.
   cycle script. Re-running `--update` later merges new images in without
   losing curated ordering and prunes entries for deleted files.
 - **Hyprland integration without editing `hyprland.conf`** - ships two
-  sourceable snippets (`dotctl-keybinds.conf` + `dotctl-colors.conf`)
-  that you enable with two one-liners.
+  sourceable snippets (`dotctl-keybinds` + `dotctl-colors`, as `.conf` or
+  `.lua` to match your hyprland config) that you enable with two one-liners.
 - **Transparent or opaque waybar** - toggle plus explicit opacity when
   you want the bar to sit at 30% over the wallpaper.
 - **Launcher distro logo** - pick from 14 distro glyphs; the choice
@@ -134,7 +134,7 @@ The installer is interactive and walks you through:
 
 Steps 3, 4, 8 use `sudo` (one prompt at the top; the rest runs as you).
 Nothing in `install.sh` touches `hyprland.conf` itself - the post-install
-block tells you exactly which two `source =` lines to add by hand.
+block tells you exactly which two `source =` / `dofile()` lines to add by hand.
 
 ### Hyprland wiring
 
@@ -146,7 +146,19 @@ source = ~/.config/hypr/dotctl-keybinds.conf
 source = ~/.config/hypr/dotctl-colors.conf
 ```
 
+Or, for the Lua config (v0.55+), to the bottom of `~/.config/hypr/hyprland.lua`:
+
+```lua
+dofile(os.getenv("HOME") .. "/.config/hypr/dotctl-keybinds.lua")
+dofile(os.getenv("HOME") .. "/.config/hypr/dotctl-colors.lua")
+```
+
 Then `hyprctl reload`.
+
+Only the snippets for the format in use are installed: the one chosen in
+`dotctl configure`, or, before the wizard has run, Lua if `hyprland.lua`
+exists. If you switch formats later, `dotctl apply` adds the matching files
+and leaves the old ones in place.
 
 ### Recommended animation and wallpaper settings
 
@@ -304,7 +316,7 @@ single "active" file each app reads, and signals the daemon:
 | mako      | `~/.config/mako/<color>_<font>/config`               | `~/.config/mako/config`             | `makoctl reload`         |
 | wofi      | `~/.config/wofi/<color>_<font>/<variant>/style.css`  | `~/.config/wofi/style.css`          | (on next launch)         |
 | waybar    | `~/.config/waybar/<style>_<scope>/{config.jsonc,style.css}` + `palettes/<color>.palette` + `fonts/<font>.fontdef` + `decorators/<decor>.glyphs` | `~/.config/waybar/{config.jsonc,style.css}` | `pkill -SIGUSR2 waybar` |
-| hypr      | `~/.local/share/dotctl/dotctl-colors.conf.tmpl` + active waybar palette | `~/.config/hypr/dotctl-colors.conf` | `hyprctl reload`         |
+| hypr      | `~/.local/share/dotctl/dotctl-colors.{conf,lua}.tmpl` + active waybar palette | `~/.config/hypr/dotctl-colors.{conf,lua}` | `hyprctl reload`         |
 | wallpaper | `~/Pictures/dotctl/wallpapers/<theme>/` + `~/.config/dotctl/cycle/cycle-hyprpaper-<theme>` | `hyprpaper` daemon                  | (hyprpaper reload)       |
 
 Font sizes are rewritten by `sed` against the active copy only; themed

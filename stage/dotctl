@@ -827,6 +827,21 @@ _hypr_colors_file() {
   printf '%s/dotctl-colors.%s\n' "$HYPR_DIR" "$ext"
 }
 
+# Make sure the keybinds snippet for the active HYPR_CONFIG format exists, e.g.
+# after switching formats in the wizard. Only fills in a missing file: an
+# existing one may carry the user's edits. The other format's file is left alone.
+_ensure_hypr_keybinds() {
+  local ext="conf"
+  [[ "${HYPR_CONFIG:-legacy}" == "lua" ]] && ext="lua"
+  local dest="$HYPR_DIR/dotctl-keybinds.$ext"
+  [[ -e "$dest" || -L "$dest" ]] && return 0
+  local src
+  src="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/hypr/dotctl-keybinds.$ext"
+  [[ -f "$src" ]] || { warn "hypr keybinds snippet missing: $src"; return 0; }
+  cp "$src" "$dest" || { warn "hypr: could not write $dest"; return 0; }
+  log "apply hypr: installed $dest"
+}
+
 # Parse a waybar `.palette` file into stdout as `NAME<space>HEX` lines,
 # resolving `@other_name` aliases one pass deep. Chained aliases (rare in
 # these palettes) are resolved in a second pass.
@@ -843,12 +858,14 @@ _parse_palette() {
 }
 
 apply_hypr() {
+  [[ -d "$HYPR_DIR" ]] || { log "hypr: $HYPR_DIR absent - skipping"; return 0; }
+  _ensure_hypr_keybinds
+
   local palette="$WAYBAR_DIR/palettes/${WAYBAR_COLOR}.palette"
   local template output_file
   template=$(_hypr_template_path) || { warn "hypr colors template missing - skipping apply_hypr"; return 0; }
   output_file=$(_hypr_colors_file)
   [[ -f "$palette" ]] || { warn "hypr: palette missing: $palette"; return 0; }
-  [[ -d "$HYPR_DIR" ]] || { log "hypr: $HYPR_DIR absent - skipping"; return 0; }
 
   # Build a name→hex map. Two-pass alias resolution handles `gold → @yellow`
   # style indirection; we bail out after 4 passes to avoid cycles.
