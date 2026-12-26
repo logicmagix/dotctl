@@ -41,11 +41,20 @@ KS_TABLE="vpnctl_killswitch"
 # see the real address. Route IPv6 into the tunnel and have openvpn answer it
 # with "no route" (recipe from openvpn(8), --block-ipv6); apps fall back to
 # IPv4 at once. The routes vanish with the tunnel, so nothing needs restoring.
-LEAK_OPTS=(
-  --ifconfig-ipv6 fd15:53b6:dead::2/64 fd15:53b6:dead::1
-  --redirect-gateway def1 ipv6
-  --block-ipv6
-)
+# With IPv6 disabled by sysctl or on the kernel command line, the tunnel cannot
+# get an IPv6 address and openvpn exits with a fatal error, so leave those
+# options out. New interfaces inherit "default", hence that key.
+# tunnel_carries_traffic still refuses to connect if another interface has a
+# working IPv6 route.
+if [[ "$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null || echo 1)" == 0 ]]; then
+  LEAK_OPTS=(
+    --ifconfig-ipv6 fd15:53b6:dead::2/64 fd15:53b6:dead::1
+    --redirect-gateway def1 ipv6
+    --block-ipv6
+  )
+else
+  LEAK_OPTS=(--redirect-gateway def1)
+fi
 # NordVPN's resolvers, reachable through the tunnel.
 VPN_DNS=(103.86.96.100 103.86.99.100)
 # `vpnctl autostart` installs one unit per init system and toggles it in the
