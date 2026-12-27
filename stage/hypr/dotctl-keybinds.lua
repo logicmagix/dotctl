@@ -26,6 +26,9 @@ hl.bind("SUPER + ALT + Up",    hl.dsp.exec_cmd("dotctl cycle waybar next"))    -
 hl.bind("SUPER + ALT + Down",  hl.dsp.exec_cmd("dotctl cycle waybar prev"))    -- waybar prev
 hl.bind("SUPER + ALT + Right", hl.dsp.exec_cmd("dotctl cycle wallpaper next")) -- wallpaper next
 hl.bind("SUPER + ALT + Left",  hl.dsp.exec_cmd("dotctl cycle wallpaper prev")) -- wallpaper prev
+-- Same again on SHIFT: some keyboards cannot send Super + left Alt + Left (key ghosting).
+hl.bind("SUPER + SHIFT + Right", hl.dsp.exec_cmd("dotctl cycle wallpaper next")) -- wallpaper next
+hl.bind("SUPER + SHIFT + Left",  hl.dsp.exec_cmd("dotctl cycle wallpaper prev")) -- wallpaper prev
 
 -- --- Audio output switching --------------------------------------------------
 -- One-touch route the default sink to a specific output class. audio-output
